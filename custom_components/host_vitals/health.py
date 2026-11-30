@@ -7,7 +7,8 @@ operations per poll; trend fits run once per slow tick (every 5 minutes).
 warning and problem thresholds, so a value has to be bad for most of that
 window to raise anything: a single spike, such as one long stall while
 Home Assistant starts, can't do it on its own. They clear with hysteresis, at 90 % of the
-threshold, so a value hovering at the line doesn't flap. Polls with no reading
+threshold (a point or two below it for swap and disk fill, which move slowly
+and in steps), so a value hovering at the line doesn't flap. Polls with no reading
 (for disk latency: no requests completed) count as having nothing wrong: a
 finding clears once the window holds no readings at all, and a window that is
 mostly empty can lower or clear a finding but not raise one.
@@ -72,6 +73,14 @@ class NowRule:
     warning: float
     problem: float
     hint: str
+    # Clear this many units below the threshold instead of at 90 % of it. For
+    # slow, step-like values (swap, disk fill) that rarely fall far once up.
+    clear_margin: float | None = None
+
+    def clear_at(self, threshold: float) -> float:
+        if self.clear_margin is not None:
+            return threshold - self.clear_margin
+        return threshold * CLEAR_RATIO
 
 
 @dataclass(frozen=True, slots=True)
@@ -135,9 +144,11 @@ SYSTEM_RULES = (
     NowRule("memory_used", "Memory used", "%", 85, 95,
             "Memory is nearly full. Check add-on memory in Analyze storage."),
     NowRule("swap_used", "Swap used", "%", 50, 80,
-            "Memory has spilled into swap."),
+            "Memory has spilled into swap. Pages stay in swap after the pressure is over, "
+            "so this matters most while Swap activity is also high.", clear_margin=2),
     NowRule("disk_used", "Data disk used", "%", 85, 95,
-            "The data disk is filling up. Run Analyze storage to see what is using it."),
+            "The data disk is filling up. Run Analyze storage to see what is using it.",
+            clear_margin=1),
     NowRule("cpu_temperature", "CPU temperature", "°C", 75, 85,
             "The CPU is hot and may throttle. Check ventilation."),
 )
@@ -253,9 +264,9 @@ class HealthMonitor:
             return None  # e.g. no disk requests for the whole window: nothing is slow
         # Median of what was measured in the window.
         v = present[len(present) // 2]
-        # Hysteresis: once raised, a level only clears below 90 % of its threshold.
-        hi = rule.problem * (CLEAR_RATIO if was and was.level == PROBLEM else 1.0)
-        lo = rule.warning * (CLEAR_RATIO if was else 1.0)
+        # Hysteresis: once raised, a level only clears a little below its threshold.
+        hi = rule.clear_at(rule.problem) if was and was.level == PROBLEM else rule.problem
+        lo = rule.clear_at(rule.warning) if was else rule.warning
         if v >= hi:
             level = PROBLEM
         elif v >= lo:

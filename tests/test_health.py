@@ -33,11 +33,23 @@ def test_single_spike_is_smoothed():
 
 def test_levels_and_hysteresis():
     mon = health.HealthMonitor(interval=300)  # alpha 1: no smoothing
+    assert run(mon, {"memory_used": 96})["memory_used"].level == health.PROBLEM
+    assert run(mon, {"memory_used": 90})["memory_used"].level == health.PROBLEM  # > 95*0.9
+    assert run(mon, {"memory_used": 84})["memory_used"].level == health.WARNING  # warning still held
+    assert run(mon, {"memory_used": 76}) == {}  # below 85*0.9
+    assert run(mon, {"memory_used": 84}) == {}  # needs 85 to raise again
+
+
+def test_swap_and_disk_clear_just_below_threshold():
+    mon = health.HealthMonitor(interval=300)
+    assert run(mon, {"swap_used": 52})["swap_used"].level == health.WARNING
+    assert "swap_used" in run(mon, {"swap_used": 49})  # within 2 points: held
+    assert run(mon, {"swap_used": 47}) == {}  # parked swap below the line clears
+    assert run(mon, {"swap_used": 49}) == {}
     assert run(mon, {"disk_used": 96})["disk_used"].level == health.PROBLEM
-    assert run(mon, {"disk_used": 90})["disk_used"].level == health.PROBLEM  # > 95*0.9
-    assert run(mon, {"disk_used": 84})["disk_used"].level == health.WARNING  # warning still held
-    assert run(mon, {"disk_used": 76}) == {}  # below 85*0.9
-    assert run(mon, {"disk_used": 84}) == {}  # needs 85 to raise again
+    assert run(mon, {"disk_used": 94.5})["disk_used"].level == health.PROBLEM
+    assert run(mon, {"disk_used": 93})["disk_used"].level == health.WARNING
+    assert run(mon, {"disk_used": 83.5}) == {}
 
 
 def test_disk_latency_clears_when_disk_goes_idle():
