@@ -1,5 +1,6 @@
 """Load the integration in a real Home Assistant test instance."""
 
+from dataclasses import replace
 from datetime import timedelta
 from unittest.mock import patch
 
@@ -157,10 +158,11 @@ async def test_setup_and_rates(hass: HomeAssistant, freezer) -> None:
     issues = ir.async_get(hass).issues
     assert (DOMAIN, "health_iowait") in issues
     assert issues[(DOMAIN, "health_iowait")].severity == ir.IssueSeverity.ERROR
-    # The "why": Home Assistant's own I/O share and the busiest entities.
+    # The "why": Home Assistant's own I/O share. The I/O is mostly outside
+    # Home Assistant, so entity state changes aren't blamed for it.
     cause = issues[(DOMAIN, "health_iowait")].translation_placeholders["cause"]
     assert "outside Home Assistant" in cause
-    assert "sensor.chatty (10)" in cause
+    assert "sensor.chatty" not in cause
     assert "sensor.system_performance" not in cause  # our own sensors are left out
     assert "CPU iowait high (mostly outside HA)" in reason
 
@@ -171,6 +173,19 @@ async def test_setup_and_rates(hass: HomeAssistant, freezer) -> None:
     assert "iowait" in c.findings
     c.async_report_finished()
     assert c.quiet  # short grace after the report
+
+    # Back to good, with the disk idle (no latency readings): every Repairs
+    # entry goes away once the smoothing window has turned over.
+    c._quiet_until = 0
+    good = proc.Metrics(
+        system={**c.data.system, "iowait": 1.0, "io_pressure_some": 0.5, "loop_lag": 5},
+        disks={n: replace(d, write_latency_ms=None, read_latency_ms=None, busy_pct=1.0)
+               for n, d in c.data.disks.items()},
+    )
+    for _ in range(10):
+        c._check_health(good, False)
+    assert c.findings == {}
+    assert not [k for k in ir.async_get(hass).issues if k[0] == DOMAIN]
 
     assert await hass.config_entries.async_unload(entry.entry_id)
     assert not [k for k in ir.async_get(hass).issues if k[0] == DOMAIN]

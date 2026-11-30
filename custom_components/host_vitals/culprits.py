@@ -8,7 +8,8 @@ active, and at most once every 5 minutes.
 What Home Assistant Core can and can't see:
 - its own disk reads and writes (/proc/self/io), so it can say how much of a
   disk's traffic is Home Assistant itself versus everything else;
-- which entities change state most often (each change is a recorder write);
+- which recorded entities change state most often (each change is a
+  recorder write; entities the recorder excludes are left out);
 - add-on CPU and memory (Supervisor stats).
 It can't see other processes or per-add-on disk I/O: the container has its
 own process namespace, and the Supervisor's per-add-on disk counters read 0
@@ -32,6 +33,13 @@ _LOGGER = logging.getLogger(__name__)
 
 ADDON_REFRESH = 300.0  # seconds
 TOP = 3
+# Entities are only blamed when the recorder is busy overall and the entity
+# itself is a large part of that. These are judgement calls: below about one
+# recorded change a second the recorder's writes are small next to everything
+# else Home Assistant does, even on a microSD card.
+BUSY_TOTAL_PER_MIN = 60.0
+BUSY_ENTITY_PER_MIN = 6.0  # one change every 10 seconds
+BUSY_ENTITY_SHARE = 0.1
 _NEEDS_ADDONS = {"io", "cpu", "memory", "lag"}
 
 
@@ -42,8 +50,11 @@ def _mib(n: float) -> str:
 class CulpritTracker:
     """Collects the few facts needed to explain a finding."""
 
-    def __init__(self, hass: HomeAssistant, window_polls: int, own_entities: Any) -> None:
+    def __init__(
+        self, hass: HomeAssistant, window_polls: int, own_entities: Any, interval: float = 60.0
+    ) -> None:
         self.hass = hass
+        self._interval = interval
         self._own_entities = own_entities  # callable returning our own entity ids
         self.version = 0  # bumped when add-on stats change, so causes get rebuilt
         self._current: Counter[str] = Counter()
@@ -67,13 +78,37 @@ class CulpritTracker:
         self._windows.append(self._current)
         self._current = Counter()
 
-    def busiest_entities(self, n: int = TOP) -> list[tuple[str, int]]:
+    def _recorded(self, entity_id: str) -> bool:
+        if "recorder" not in self.hass.config.components:
+            return False
+        from homeassistant.components.recorder import is_entity_recorded  # noqa: PLC0415
+
+        try:
+            return is_entity_recorded(self.hass, entity_id)
+        except Exception:  # noqa: BLE001 - recorder not ready; assume recorded
+            return True
+
+    def recorder_load(self) -> tuple[float, list[tuple[str, float]]]:
+        """Recorded state changes a minute, and the entities that stand out.
+
+        Only entities the recorder actually writes count. The list is empty
+        unless the total is high enough to matter.
+        """
         total: Counter[str] = Counter()
         for c in self._windows:
             total.update(c)
-        for e in self._own_entities() & total.keys():
-            del total[e]  # our own sensors change once a poll by design
-        return total.most_common(n)
+        own = self._own_entities()
+        minutes = max(1, len(self._windows)) * self._interval / 60
+        counts = {e: n for e, n in total.items() if e not in own and self._recorded(e)}
+        per_min = sum(counts.values()) / minutes
+        if per_min < BUSY_TOTAL_PER_MIN:
+            return per_min, []
+        heavy = [
+            (e, n / minutes)
+            for e, n in Counter(counts).most_common(TOP)
+            if n / minutes >= BUSY_ENTITY_PER_MIN and n / minutes >= BUSY_ENTITY_SHARE * per_min
+        ]
+        return per_min, heavy
 
     # ------------------------------------------------------------ add-ons
 
@@ -139,7 +174,8 @@ class CulpritTracker:
                     f"Home Assistant itself accounts for {ha_kbps:.0f} KiB/s of the "
                     f"{disk_kbps:.0f} KiB/s read and written ({share} %), so {where}."
                 )
-            parts.append(self._entities_text())
+            if disk_kbps <= 0 or share >= 50:
+                parts.append(self._entities_text())
             if self._addons:
                 parts.append(
                     "Busiest add-ons by CPU (per-add-on disk use isn't available): "
@@ -164,12 +200,24 @@ class CulpritTracker:
         return " ".join(p for p in parts if p)
 
     def _entities_text(self) -> str:
-        top = self.busiest_entities()
-        if not top:
+        if "recorder" not in self.hass.config.components:
             return ""
-        return "Busiest entities in the last few minutes (each change is a database write): " + ", ".join(
-            f"{e} ({n})" for e, n in top
+        per_min, heavy = self.recorder_load()
+        if per_min < BUSY_TOTAL_PER_MIN:
+            return (
+                f"The recorder is quiet ({per_min:.0f} recorded state changes a minute), "
+                "so entity updates are unlikely to be the cause."
+            )
+        text = f"The recorder is busy: {per_min:.0f} recorded state changes a minute"
+        if not heavy:
+            return text + ", spread across many entities with none standing out."
+        return text + ". The largest share: " + ", ".join(
+            f"{e} ({n:.0f} a minute)" for e, n in heavy
         ) + "."
+
+    def _top_entity(self) -> str:
+        _, heavy = self.recorder_load() if "recorder" in self.hass.config.components else (0, [])
+        return heavy[0][0] if heavy else ""
 
     def _addons_text(self, key: str) -> str:
         items = self._top_addons(key)
@@ -185,12 +233,12 @@ class CulpritTracker:
             ha_kbps = (s.get("ha_disk_read") or 0) + (s.get("ha_disk_write") or 0)
             if disk_kbps > 0 and ha_kbps / disk_kbps < 0.5:
                 return "mostly outside HA"
-            top = self.busiest_entities(1)
-            return f"top: {top[0][0]}" if top else "mostly HA"
+            top = self._top_entity()
+            return f"top: {top}" if top else "mostly HA"
         if f.category in ("cpu", "memory") and self._addons:
             key = "cpu" if f.category == "cpu" else "memory"
             return f"top add-on: {self._top_addons(key)[0]['name']}"
         if f.category in ("lag", "recorder"):
-            top = self.busiest_entities(1)
-            return f"top: {top[0][0]}" if top else ""
+            top = self._top_entity()
+            return f"top: {top}" if top else ""
         return ""

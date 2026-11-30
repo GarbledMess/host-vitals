@@ -7,11 +7,17 @@ operations per poll; trend fits run once per slow tick (every 5 minutes).
 warning and problem thresholds, so a value has to be bad for most of that
 window to raise anything: a single spike, such as one long stall while
 Home Assistant starts, can't do it on its own. They clear with hysteresis, at 90 % of the
-threshold, so a value hovering at the line doesn't flap.
+threshold (a point or two below it for swap and disk fill, which move slowly
+and in steps), so a value hovering at the line doesn't flap. Polls with no reading
+(for disk latency: no requests completed) count as having nothing wrong: a
+finding clears once the window holds no readings at all, and a window that is
+mostly empty can lower or clear a finding but not raise one.
 
 *Trend* checks fit a straight line through the recent history of slow-moving
 values (disk fill, memory, swap, Home Assistant's own memory, recorder DB
-size) and estimate when they will cross a limit.
+size) and estimate when they will cross a limit. The rate used is the lower of
+the whole-history fit and the last few hours, so a finding clears soon after
+the growth actually stops instead of waiting for old history to age out.
 """
 
 from __future__ import annotations
@@ -34,7 +40,12 @@ HISTORY_SECONDS = 3 * 86400
 MIN_SPAN_SECONDS = 6 * 3600  # need this much history before predicting
 MIN_POINTS = 12
 MIN_R2 = 0.6  # how well a line must fit before we believe it
+RECENT_SECONDS = 6 * 3600  # the "is it still growing?" window
+RECENT_MIN_POINTS = 3
 DAY = 86400.0
+
+# Passed for a check that is paused (see LOAD_SENSITIVE): keep its state as is.
+_PAUSED = object()
 
 
 # Checks that Host Vitals's own heavy work (a storage or recorder report) and
@@ -62,6 +73,14 @@ class NowRule:
     warning: float
     problem: float
     hint: str
+    # Clear this many units below the threshold instead of at 90 % of it. For
+    # slow, step-like values (swap, disk fill) that rarely fall far once up.
+    clear_margin: float | None = None
+
+    def clear_at(self, threshold: float) -> float:
+        if self.clear_margin is not None:
+            return threshold - self.clear_margin
+        return threshold * CLEAR_RATIO
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,9 +144,11 @@ SYSTEM_RULES = (
     NowRule("memory_used", "Memory used", "%", 85, 95,
             "Memory is nearly full. Check add-on memory in Analyze storage."),
     NowRule("swap_used", "Swap used", "%", 50, 80,
-            "Memory has spilled into swap."),
+            "Memory has spilled into swap. Pages stay in swap after the pressure is over, "
+            "so this matters most while Swap activity is also high.", clear_margin=2),
     NowRule("disk_used", "Data disk used", "%", 85, 95,
-            "The data disk is filling up. Run Analyze storage to see what is using it."),
+            "The data disk is filling up. Run Analyze storage to see what is using it.",
+            clear_margin=1),
     NowRule("cpu_temperature", "CPU temperature", "°C", 75, 85,
             "The CPU is hot and may throttle. Check ventilation."),
 )
@@ -228,33 +249,36 @@ class HealthMonitor:
 
     # ------------------------------------------------------------ checks
 
-    def _smooth(self, key: str, value: float) -> float | None:
-        """Median of the last window of readings, or None until the window is full."""
-        recent = self._recent.get(key)
-        if recent is None:
-            recent = self._recent[key] = deque(maxlen=self._window)
-        recent.append(value)
-        if len(recent) < self._window:
-            return None
-        return sorted(recent)[len(recent) // 2]
-
-    def _now(self, fid: str, rule: NowRule, label: str, value: float | None) -> Finding | None:
-        if value is None:
-            # Missing this poll (e.g. no disk requests completed); keep the state.
-            return self._active.get(fid)
-        v = self._smooth(fid, value)
+    def _now(self, fid: str, rule: NowRule, label: str, value: object) -> Finding | None:
         was = self._active.get(fid)
-        if v is None:
+        if value is _PAUSED:
             return was
-        # Hysteresis: once raised, a level only clears below 90 % of its threshold.
-        hi = rule.problem * (CLEAR_RATIO if was and was.level == PROBLEM else 1.0)
-        lo = rule.warning * (CLEAR_RATIO if was else 1.0)
+        recent = self._recent.get(fid)
+        if recent is None:
+            recent = self._recent[fid] = deque(maxlen=self._window)
+        recent.append(value)  # None: nothing measured this poll
+        if len(recent) < self._window:
+            return was
+        present = sorted(x for x in recent if x is not None)
+        if not present:
+            return None  # e.g. no disk requests for the whole window: nothing is slow
+        # Median of what was measured in the window.
+        v = present[len(present) // 2]
+        # Hysteresis: once raised, a level only clears a little below its threshold.
+        hi = rule.clear_at(rule.problem) if was and was.level == PROBLEM else rule.problem
+        lo = rule.clear_at(rule.warning) if was else rule.warning
         if v >= hi:
             level = PROBLEM
         elif v >= lo:
             level = WARNING
         else:
             return None
+        if 2 * len(present) < self._window:
+            # Too few readings to raise anything, only enough to lower or clear.
+            if was is None:
+                return None
+            if _RANK[level] > _RANK[was.level]:
+                level = was.level
         threshold = rule.problem if level == PROBLEM else rule.warning
         return Finding(
             id=fid,
@@ -277,6 +301,13 @@ class HealthMonitor:
         slope, _, r2, span = result
         if span < MIN_SPAN_SECONDS or r2 < MIN_R2 or slope <= 0:
             return None
+        # Still growing lately? Old growth shouldn't keep a finding up for days.
+        cutoff = hist[-1][0] - RECENT_SECONDS
+        recent = [(t, v) for t, v in hist if t >= cutoff]
+        if len(recent) >= RECENT_MIN_POINTS and (r := fit(recent)):
+            slope = min(slope, r[0])
+            if slope <= 0:
+                return None
         fid = f"trend_{rule.key}"
         prev = self._active.get(fid)
         current = now_value if now_value is not None else hist[-1][1]
@@ -332,15 +363,17 @@ class HealthMonitor:
     ) -> dict[str, Finding]:
         """Run the checks. ``trends`` is true on slow ticks only."""
         found: dict[str, Finding] = {}
+        # A key left out of ``system`` or a disk's dict means the check is
+        # paused; a key present with None means nothing was measured.
         for rule in SYSTEM_RULES:
             if rule.key in system or rule.key in self._recent:
-                if f := self._now(rule.key, rule, rule.name, system.get(rule.key)):
+                if f := self._now(rule.key, rule, rule.name, system.get(rule.key, _PAUSED)):
                     found[f.id] = f
         for disk, values in disks.items():
             for rule in DISK_RULES:
                 fid = f"{disk}_{rule.key}"
                 label = f"Disk {disk} {rule.name}"
-                if f := self._now(fid, rule, label, values.get(rule.key)):
+                if f := self._now(fid, rule, label, values.get(rule.key, _PAUSED)):
                     found[f.id] = f
         for rule in TREND_RULES:
             fid = f"trend_{rule.key}"
