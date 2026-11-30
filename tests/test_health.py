@@ -40,14 +40,39 @@ def test_levels_and_hysteresis():
     assert run(mon, {"disk_used": 84}) == {}  # needs 85 to raise again
 
 
-def test_disk_rules_keep_state_when_idle():
-    mon = health.HealthMonitor(interval=300)
+def test_disk_latency_clears_when_disk_goes_idle():
+    mon = health.HealthMonitor(interval=300)  # window of one poll
     f = run(mon, {}, {"mmcblk1": {"write_latency": 1500, "busy": 50}})
     assert f["mmcblk1_write_latency"].level == health.PROBLEM
     assert "Disk mmcblk1 write latency" in f["mmcblk1_write_latency"].summary
-    # No writes completed this poll: latency is None, keep the finding.
+    # No writes completed for the whole window: nothing is slow any more.
     f = run(mon, {}, {"mmcblk1": {"write_latency": None, "busy": 1}})
-    assert "mmcblk1_write_latency" in f
+    assert "mmcblk1_write_latency" not in f
+
+
+def test_sparse_readings_can_clear_but_not_raise():
+    mon = health.HealthMonitor(interval=60)  # window of five polls
+    idle = {"sda": {"read_latency": None, "busy": 1}}
+    for _ in range(5):
+        run(mon, {}, {"sda": {"read_latency": 900, "busy": 1}})
+    assert run(mon, {}, idle)["sda_read_latency"].level == health.PROBLEM
+    # One fast read among idle polls: the old slow ones age out and it clears,
+    # rather than being held until reads happen to be frequent again.
+    run(mon, {}, idle, n=2)
+    run(mon, {}, {"sda": {"read_latency": 5, "busy": 1}})
+    assert run(mon, {}, idle) == {}
+    # One slow read among idle polls isn't enough to raise it again.
+    run(mon, {}, {"sda": {"read_latency": 900, "busy": 1}})
+    assert run(mon, {}, idle, n=3) == {}
+
+
+def test_paused_checks_keep_state():
+    mon = health.HealthMonitor(interval=300)
+    assert "sda_busy" in run(mon, {}, {"sda": {"busy": 99}})
+    assert "sda_busy" in run(mon, {}, {"sda": {}})  # paused: left out entirely
+    assert run(mon, {"loop_lag": 900})["loop_lag"].level == health.PROBLEM
+    assert "loop_lag" in run(mon, {})  # paused
+    assert run(mon, {"loop_lag": 5}) == {}
 
 
 def test_disk_filling_forecast():
@@ -111,3 +136,15 @@ def test_first_sample_cannot_raise_alone():
     # Window full: the one huge value is outvoted by four normal ones.
     assert run(mon, {"loop_lag": 3}) == {}
     assert run(mon, {"loop_lag": 3000}, n=2) == {}
+
+
+def test_growth_finding_clears_once_growth_stops():
+    mon = health.HealthMonitor(interval=60)
+    # Two days growing 200 MiB/day, then 8 hours flat.
+    pts = [(i * H, 500 + 200 * i / 24) for i in range(48)]
+    pts += [(48 * H + i * 1800, pts[-1][1]) for i in range(1, 17)]
+    for t, v in pts:
+        mon.add_sample("db_size", t, v)
+    # The whole-history fit still says ~100+ MiB/day; the last 6 hours say 0.
+    assert health.fit(pts)[0] * health.DAY > 100
+    assert "trend_db_size" not in run(mon, {"db_size": pts[-1][1]}, trends=True)

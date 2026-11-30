@@ -107,7 +107,12 @@ class HostVitalsCoordinator(DataUpdateCoordinator[proc.Metrics]):
 
         self.sources = await self.hass.async_add_executor_job(_discover)
         self._schedule_probe()
-        self.culprits = CulpritTracker(self.hass, self._window_polls, self._own_entity_ids)
+        self.culprits = CulpritTracker(
+            self.hass,
+            self._window_polls,
+            self._own_entity_ids,
+            self.update_interval.total_seconds(),
+        )
 
     @callback
     def _own_entity_ids(self) -> set[str]:
