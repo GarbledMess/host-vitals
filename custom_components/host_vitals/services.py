@@ -20,6 +20,8 @@ SERVICE_RECORDER = "recorder_report"
 SERVICE_STORAGE = "storage_report"
 
 _LOCK: HassKey[asyncio.Lock] = HassKey(f"{DOMAIN}_report_lock")
+# The last recorder report, so the aggregate setup can suggest candidates.
+LAST_RECORDER_REPORT: HassKey[dict[str, Any]] = HassKey(f"{DOMAIN}_last_recorder_report")
 
 _RECORDER_SCHEMA = vol.Schema(
     {
@@ -61,6 +63,7 @@ async def run_recorder_report(
     hass: HomeAssistant, hours: int = 24, limit: int = 15, notify: bool = True
 ) -> dict[str, Any]:
     result = await _exclusive(hass, reports.recorder_report(hass, hours, limit))
+    hass.data[LAST_RECORDER_REPORT] = result
     if notify:
         persistent_notification.async_create(
             hass,

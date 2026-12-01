@@ -213,3 +213,28 @@ async def test_config_flow(hass: HomeAssistant) -> None:
         CONF_SCAN_INTERVAL: 20,
         "repairs": True,
     }
+
+
+async def test_options_settings_via_menu(hass: HomeAssistant) -> None:
+    entry = MockConfigEntry(
+        domain=DOMAIN, data={CONF_DISKS: ["mmcblk1"], CONF_SCAN_INTERVAL: 60}
+    )
+    entry.add_to_hass(hass)
+    with (
+        patch.object(proc, "list_disks", return_value=["mmcblk0", "mmcblk1"]),
+        patch.object(proc, "find_data_disk", return_value="mmcblk1"),
+        patch.object(proc, "list_nets", return_value=["end0"]),
+        patch.object(proc, "default_net", return_value="end0"),
+        patch("custom_components.host_vitals.async_setup_entry", return_value=True),
+    ):
+        result = await hass.config_entries.options.async_init(entry.entry_id)
+        assert result["type"] is FlowResultType.MENU
+        result = await hass.config_entries.options.async_configure(
+            result["flow_id"], {"next_step_id": "settings"}
+        )
+        assert result["step_id"] == "settings"
+        result = await hass.config_entries.options.async_configure(
+            result["flow_id"], {CONF_DISKS: ["mmcblk0"], CONF_SCAN_INTERVAL: 120}
+        )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert entry.options[CONF_DISKS] == ["mmcblk0"]
