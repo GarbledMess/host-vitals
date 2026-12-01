@@ -61,7 +61,7 @@ Both clear by themselves when the value recovers.
 
 Home Assistant Core can't see other processes or per-add-on disk use (the Supervisor's counters for that read 0 on current HA OS), so for I/O the add-on list is ranked by CPU as a proxy. When everything is healthy this costs one counter increment per state change. Add-on stats are asked from the Supervisor only while a relevant problem is active, at most every 5 minutes. A **Home Assistant disk writes** sensor shows Home Assistant's own share all the time.
 
-**Now** checks use the median of the last 5 minutes of readings, so a value has to be bad for most of that window, and one long stall can't raise anything. Once raised, a check only clears below 90 % of its threshold, so it doesn't flap. Swap used and data disk used are the exceptions: they clear 2 and 1 points below their threshold, because they move slowly and in steps and rarely fall far once up. Pages stay in swap after the memory pressure that put them there is over, so a high Swap used on its own is mostly a sign of past pressure. The **Swap activity** sensor shows whether it is swapping now. In practice a finding clears about 3 polls after the value drops below that line. Disk latency only has a reading when requests complete: a disk that goes idle counts as fine, and a window with only a few readings can lower or clear a finding but not raise one. Checks that load naturally pushes up (loop lag, pressure, iowait, CPU, disk busy and latency) are paused for 10 minutes after Home Assistant starts, and while one of Host Vitals's own reports runs plus 2 minutes after. Anything already raised is held during the pause rather than cleared. The sensors themselves keep recording the real values.
+**Now** checks use the median of the last 5 minutes of readings, so a value has to be bad for most of that window, and one long stall can't raise anything. Once raised, a check only clears below 90 % of its threshold, so it doesn't flap. Data disk used is the exception: it clears 1 point below its threshold, because it moves slowly and in steps and rarely falls far once up. In practice a finding clears about 3 polls after the value drops below that line. Disk latency only has a reading when requests complete: a disk that goes idle counts as fine, and a window with only a few readings can lower or clear a finding but not raise one. Checks that load naturally pushes up (loop lag, pressure, iowait, CPU, disk busy and latency) are paused for 10 minutes after Home Assistant starts, and while one of Host Vitals's own reports runs plus 2 minutes after. Anything already raised is held during the pause rather than cleared. The sensors themselves keep recording the real values.
 
 | Check | Warning | Problem |
 |---|--:|--:|
@@ -72,7 +72,6 @@ Home Assistant Core can't see other processes or per-add-on disk use (the Superv
 | CPU iowait | 20 % | 40 % |
 | CPU usage | 85 % | 95 % |
 | Memory used | 85 % | 95 % |
-| Swap used | 50 % | 80 % |
 | Data disk used | 85 % | 95 % |
 | CPU temperature | 75 °C | 85 °C |
 | Disk busy (per disk) | 80 % | 95 % |
@@ -85,9 +84,10 @@ Home Assistant Core can't see other processes or per-add-on disk use (the Superv
 |---|---|---|
 | Data disk reaches 95 % | within 14 days | within 3 days |
 | Memory reaches 95 % | within 2 days | within 6 hours |
-| Swap reaches 90 % | within 2 days | within 6 hours |
 | Home Assistant memory keeps growing | over 150 MiB a day | |
 | Recorder database keeps growing | over 100 MiB a day | |
+
+There is no check on Swap used, now or as a forecast. Linux moves idle pages into swap even when plenty of RAM is free, and leaves them there afterwards, so a full swap with RAM to spare is normal and not a problem. Swapping that actually slows things down shows up as **Memory pressure** (tasks waiting on memory), which has its own check, and the **Swap activity** sensor shows whether it is swapping right now. The Swap used sensor is still there for graphs.
 
 Cost: about 20 µs per poll, plus under 1 ms for the trend fits every 5 minutes. The Health sensor and Repairs only change when a check starts, stops or changes level, so they add almost nothing to the recorder.
 
