@@ -126,6 +126,7 @@ async def recorder_report(hass: HomeAssistant, hours: int, limit: int) -> dict[s
     for row in raw["top"]:
         row["integration"] = integration(row["entity_id"])
         row["rows_per_day"] = round(row["rows"] * 24 / hours)
+    raw["aggregate_candidates"] = aggregate_candidates(hass, raw["top"])
 
     return {
         "hours": hours,
@@ -137,6 +138,44 @@ async def recorder_report(hass: HomeAssistant, hours: int, limit: int) -> dict[s
             for k, v in sorted(by_integration.items(), key=lambda kv: -kv[1])[:limit]
         ],
     }
+
+
+# An entity writing this many rows a day is worth a look.
+NOISY_ROWS_PER_DAY = 1000
+
+
+def aggregated_sources(hass: HomeAssistant) -> set[str]:
+    """Sources that already have a Host Vitals aggregate."""
+    from .aggregate import CONF_SOURCE, SUBENTRY_AGGREGATE  # noqa: PLC0415
+    from .const import DOMAIN  # noqa: PLC0415
+
+    return {
+        sub.data[CONF_SOURCE]
+        for entry in hass.config_entries.async_entries(DOMAIN)
+        for sub in entry.subentries.values()
+        if sub.subentry_type == SUBENTRY_AGGREGATE
+    }
+
+
+def aggregate_candidates(hass: HomeAssistant, top: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Noisy numeric measurement sensors that don't have an aggregate yet."""
+    from .aggregate import parse  # noqa: PLC0415
+
+    done = aggregated_sources(hass)
+    out = []
+    for row in top:
+        entity_id = row["entity_id"]
+        if row["rows_per_day"] < NOISY_ROWS_PER_DAY or entity_id in done:
+            continue
+        if not entity_id.startswith("sensor."):
+            continue
+        state = hass.states.get(entity_id)
+        if state is None or state.attributes.get("state_class") != "measurement":
+            continue
+        if parse(state.state) is None:
+            continue
+        out.append({"entity_id": entity_id, "rows_per_day": row["rows_per_day"]})
+    return out
 
 
 def recorder_markdown(r: dict[str, Any]) -> str:
@@ -162,7 +201,20 @@ def recorder_markdown(r: dict[str, Any]) -> str:
     if r["events"]:
         lines += ["", "### Event types", "| Event | Rows |", "|---|--:|"]
         lines += [f"| `{e['event_type']}` | {e['rows']:,} |" for e in r["events"]]
-    candidates = [t["entity_id"] for t in r["top"] if t["rows_per_day"] >= 1000][:10]
+    agg = r.get("aggregate_candidates") or []
+    if agg:
+        lines += [
+            "",
+            "### Aggregate candidates",
+            "Numeric sensors that write a lot. Add an aggregate for one "
+            "(Settings → Devices & services → Host Vitals → Add aggregate) to keep "
+            "its average, min or max with one row per window.",
+            "",
+            *[f"- `{c['entity_id']}` ({c['rows_per_day']:,} rows/day)" for c in agg],
+        ]
+    candidates = [
+        t["entity_id"] for t in r["top"] if t["rows_per_day"] >= NOISY_ROWS_PER_DAY
+    ][:10]
     if candidates:
         lines += [
             "",

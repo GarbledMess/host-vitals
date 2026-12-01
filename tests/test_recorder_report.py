@@ -2,6 +2,7 @@
 
 import pytest
 from homeassistant.core import HomeAssistant
+from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 from pytest_homeassistant_custom_component.components.recorder.common import (
@@ -41,17 +42,43 @@ async def test_recorder_report(hass: HomeAssistant) -> None:
     assert "`sensor.chatty`" in md and "| Entity |" in md
 
 
-async def test_buttons_created(hass: HomeAssistant) -> None:
+async def test_report_in_configure(hass: HomeAssistant) -> None:
     entry = MockConfigEntry(domain=DOMAIN, data={"disks": [], "scan_interval": 60})
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
-    assert hass.states.get("button.system_performance_analyze_recorder") is not None
-    # No Supervisor in tests, so no storage button.
-    assert hass.states.get("button.system_performance_analyze_storage") is None
+    for i in range(30):
+        hass.states.async_set(
+            "sensor.chatty", str(i), {"state_class": "measurement", "unit_of_measurement": "V"}
+        )
+    await async_wait_recording_done(hass)
 
-    await hass.services.async_call(
-        "button", "press", {"entity_id": "button.system_performance_analyze_recorder"}, blocking=True
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    assert result["type"] is FlowResultType.MENU
+    # No Supervisor in tests, so no storage report.
+    assert result["menu_options"] == ["recorder_report", "settings"]
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"next_step_id": "recorder_report"}
     )
-    await hass.async_block_till_done()
+    assert result["type"] is FlowResultType.FORM
+    result = await hass.config_entries.options.async_configure(result["flow_id"], {"hours": 1})
+    if result["type"] is FlowResultType.SHOW_PROGRESS:
+        await hass.async_block_till_done()
+        result = await hass.config_entries.options.async_configure(result["flow_id"])
+    assert result["type"] is FlowResultType.MENU and result["step_id"] == "report"
+    assert "`sensor.chatty`" in result["description_placeholders"]["report"]
+    # No notification any more.
+    assert not hass.states.async_entity_ids("persistent_notification")
+    assert "close" in result["menu_options"]
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"next_step_id": "close"}
+    )
+    assert result["type"] is FlowResultType.ABORT
+
+    # The report's numbers feed the aggregate setup's suggestions.
+    # 30 rows in 1 h = 720/day: under the 1,000/day bar, so no candidate.
+    flow = await hass.config_entries.subentries.async_init(
+        (entry.entry_id, "aggregate"), context={"source": "user"}
+    )
+    assert "no noisy numeric sensors" in flow["description_placeholders"]["candidates"]
     assert await hass.config_entries.async_unload(entry.entry_id)

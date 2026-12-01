@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from homeassistant.components.sensor import (
+    RestoreSensor,
     SensorDeviceClass,
     SensorEntity,
     SensorEntityDescription,
@@ -24,12 +25,28 @@ from homeassistant.const import (
     UnitOfTemperature,
     UnitOfTime,
 )
-from homeassistant.core import HomeAssistant
+from homeassistant.config_entries import ConfigSubentry
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from . import HostVitalsConfigEntry
+from .aggregate import (
+    CONF_DEVICE_CLASS,
+    CONF_NAME,
+    CONF_PRECISION,
+    CONF_SOURCE,
+    CONF_STATS,
+    CONF_UNIT,
+    CONF_WINDOW,
+    STAT_AVG,
+    STAT_LABELS,
+    STATS,
+    SUBENTRY_AGGREGATE,
+    AggregateTracker,
+)
 from .const import DOMAIN
 from .coordinator import HostVitalsCoordinator
 from .health import OK, PROBLEM, WARNING, HealthMonitor
@@ -259,6 +276,12 @@ async def async_setup_entry(
         for desc in NET_SENSORS
     ]
     async_add_entities(entities)
+    for subentry in entry.subentries.values():
+        if subentry.subentry_type == SUBENTRY_AGGREGATE:
+            async_add_entities(
+                _aggregate_entities(hass, entry, subentry),
+                config_subentry_id=subentry.subentry_id,
+            )
 
 
 class _Base(CoordinatorEntity[HostVitalsCoordinator], SensorEntity):
@@ -390,3 +413,75 @@ class HealthReasonEntity(_Base):
         return {OK: "mdi:check-circle-outline", WARNING: "mdi:alert-outline"}.get(
             level, "mdi:alert-octagon-outline"
         )
+
+
+# ---------------------------------------------------------------- aggregates
+
+
+def _aggregate_entities(
+    hass: HomeAssistant, entry: HostVitalsConfigEntry, subentry: ConfigSubentry
+) -> list[AggregateEntity]:
+    data = subentry.data
+    tracker = AggregateTracker(hass, data[CONF_SOURCE], int(data[CONF_WINDOW]))
+    entities = [AggregateEntity(tracker, subentry, stat) for stat in STATS if stat in data[CONF_STATS]]
+    # A value dropped in Reconfigure: remove its sensor rather than leave it
+    # behind as "unavailable".
+    keep = {e.unique_id for e in entities}
+    registry = er.async_get(hass)
+    for reg in er.async_entries_for_config_entry(registry, entry.entry_id):
+        if reg.config_subentry_id == subentry.subentry_id and reg.unique_id not in keep:
+            registry.async_remove(reg.entity_id)
+    tracker.async_start()
+    entry.async_on_unload(tracker.async_stop)
+    return entities
+
+
+def _device_class(value: str | None) -> SensorDeviceClass | None:
+    try:
+        return SensorDeviceClass(value) if value else None
+    except ValueError:
+        return None
+
+
+class AggregateEntity(RestoreSensor):
+    """One of avg/min/max over a window of a source sensor.
+
+    Writes its state once per window, at the end of the window. No extra
+    attributes, so each write is one small recorder row.
+    """
+
+    _attr_should_poll = False
+    _attr_state_class = SensorStateClass.MEASUREMENT
+
+    def __init__(self, tracker: AggregateTracker, subentry: ConfigSubentry, stat: str) -> None:
+        self._tracker = tracker
+        self._stat = stat
+        data = subentry.data
+        # The window is left out of the name (it's in the aggregate's title),
+        # so changing the window keeps the entity id and its history.
+        name = data.get(CONF_NAME) or tracker.info.name
+        self._attr_name = f"{name} {STAT_LABELS[stat]}"
+        self._attr_unique_id = f"{subentry.subentry_id}_{stat}"
+        self._attr_native_unit_of_measurement = data.get(CONF_UNIT) or tracker.info.unit
+        self._attr_device_class = _device_class(
+            data.get(CONF_DEVICE_CLASS) or tracker.info.device_class
+        )
+        precision = int(data.get(CONF_PRECISION, tracker.info.precision))
+        self._round = precision + 2 if stat == STAT_AVG else None
+        self._attr_suggested_display_precision = precision + (1 if stat == STAT_AVG else 0)
+        self._attr_extra_state_attributes = None
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        if (last := await self.async_get_last_sensor_data()) is not None:
+            self._attr_native_value = last.native_value
+        self._tracker.listeners.append(self._on_window)
+        self.async_on_remove(lambda: self._tracker.listeners.remove(self._on_window))
+
+    @callback
+    def _on_window(self, stats: dict[str, float | None]) -> None:
+        value = stats[self._stat]
+        self._attr_available = value is not None
+        if value is not None:
+            self._attr_native_value = round(value, self._round) if self._round is not None else value
+        self.async_write_ha_state()

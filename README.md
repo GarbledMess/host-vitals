@@ -93,21 +93,24 @@ Cost: about 20 µs per poll, plus under 1 ms for the trend fits every 5 minutes.
 
 ## On-demand reports
 
-Two buttons on the *System performance* device, also available as actions. They're the heavy checks, so they never run on a timer, only when you press one, call the action, or write your own automation. Results appear as a notification, and the actions also return them as response data.
+Open **Settings → Devices & services → Host Vitals → Configure** and pick a report. They're the heavy checks, so they never run on a timer, only when you run one. The result shows right there in the dialog; it isn't posted as a notification. Problems Host Vitals finds on its own still go to **Settings → Repairs** and the Health sensor as before.
 
-**Analyze recorder** (`host_vitals.recorder_report`, options `hours` and `limit`) runs one read-only query against the recorder database and shows:
+The same reports are also actions, for automations: `host_vitals.recorder_report` and `host_vitals.storage_report`. They return the report as response data, and post it as a notification unless you set `notify: false`. (Up to 0.6.0 there were also *Analyze recorder* and *Analyze storage* buttons; 0.7.0 removes them.)
+
+The **recorder report** (action options `hours` and `limit`) runs one read-only query against the recorder database and shows:
 - the entities writing the most state rows, with rows per day, share of the total, how often their attributes changed, and a rough size;
 - the same totals grouped by integration, and the busiest event types;
+- **aggregate candidates**: numeric measurement sensors above 1,000 rows a day that don't have an aggregate yet (see below);
 - a ready-to-paste `recorder: exclude:` snippet for entities above 1,000 rows a day.
 
 On a large SQLite database on a slow card the query can take tens of seconds. It runs in the recorder's own thread, so the UI stays responsive.
 
-**Analyze storage** (`host_vitals.storage_report`, HA OS / Supervised only) asks the Supervisor and shows:
+The **storage report** (HA OS / Supervised only) asks the Supervisor and shows:
 - the data disk breakdown you see under *Settings → System → Storage* (System, App data, Media, Share, Backups, Home Assistant), with the biggest folders in each;
 - each add-on's data size, memory and CPU. Bytes written since start are shown only where the Supervisor reports them: it reads Docker's older cgroup v1 counters, which are always 0 on current HA OS;
 - backups: how many there are, how much space they use on this device, the oldest and newest, and the largest.
 
-The Supervisor measures the disk by walking the whole data partition. On a microSD card that can take minutes, so Host Vitals waits up to 10 minutes and shows a "measuring" notification in the meantime.
+The Supervisor measures the disk by walking the whole data partition. On a microSD card that can take minutes, so Host Vitals waits up to 10 minutes and shows a progress spinner in the meantime.
 
 ### What's in "System"?
 
@@ -123,6 +126,54 @@ ha supervisor repair                # Supervisor's own cleanup
 
 Run `docker image prune -a` only if you're happy to re-download any add-on you've stopped but not uninstalled.
 
+## Aggregates: keep the values, write less
+
+Some sensors update every few seconds (smart plug voltage and current, router CPU). Every update is a row in the recorder database. An **aggregate** follows such a sensor and records only its average, min or max, once per window.
+
+**Add one:** **Settings → Devices & services → Host Vitals → Add aggregate**. If you've run the recorder report, the form lists the noisiest candidates and pre-fills the top one. Pick:
+- **Source sensor**: any numeric sensor. Counters (state class `total` / `total_increasing`, such as energy meters) are refused, since their average means nothing; their long-term statistics already handle them.
+- **Values to keep**: any of average, minimum, maximum. Each becomes its own sensor, e.g. `sensor.plug_voltage_average`.
+- **Window**: 1, 5, 10, 15, 30 or 60 minutes, lined up with the clock (a 5 min window closes at :00, :05, :10 …).
+
+**How the values are worked out**
+- Each aggregate listens to every update of the source but writes its own state only once per window, at the end. No attributes, so each write is one small row.
+- The average is time-weighted: each value counts for as long as it was the current reading, which is how Home Assistant's long-term statistics compute their mean. A spike that lasts 2 seconds barely moves it; min and max catch it.
+- Min and max include the value carried over from the previous window, if it was still the reading for part of this one.
+- Time when the source is unavailable or not a number is left out. If it was unavailable for the whole window, the aggregates show *unavailable* for that window.
+- Unit and device class are copied from the source; state class is always `measurement`, so the aggregates get long-term statistics.
+- After a restart each aggregate shows its last value until its first window closes. That first window only covers the time since the restart.
+- **Reconfigure** changes the values or the window and keeps the entity IDs. Dropping a value removes its sensor. Deleting the aggregate removes its sensors.
+
+### Stop recording the original
+
+The aggregate alone doesn't save anything: the source still writes every update. To stop that, tick **Stop recording the original** when adding the aggregate (or later in Reconfigure). A second screen shows exactly what will happen and asks you to confirm.
+
+Home Assistant reads the recorder's exclude list from YAML once, at startup; there's no way to change it while running. So Host Vitals writes its own file, `packages/host_vitals_recorder.yaml`:
+
+```yaml
+# Written by Host Vitals.
+recorder:
+  exclude:
+    entities:
+      - sensor.plug_voltage
+```
+
+This needs packages enabled in `configuration.yaml`:
+
+```yaml
+homeassistant:
+  packages: !include_dir_named packages
+```
+
+Home Assistant merges the file into your own `recorder:` block: its entities are appended to any exclude list you already have, and your other recorder settings stay as they are. (Checked in Home Assistant's `merge_packages_config` and covered by a test.) Host Vitals never edits `configuration.yaml`. It only writes into an existing `packages` folder, and it won't overwrite a file there that it didn't write. When no aggregate wants an exclusion any more, or you remove Host Vitals, the file is deleted.
+
+**Restart Home Assistant** after a change. Until then, a Repairs entry reminds you and lists the sensors the recorder is still recording; it checks the running recorder's own filter, so it goes away only once the exclusion really applies. Before restarting you can use **Developer tools → YAML → Check configuration**.
+
+**Trade-offs, after the restart:**
+- The original keeps working live for automations and dashboards, but its history graph stops. Its old history stays until the recorder purges it (`purge_keep_days`).
+- **Developer tools → Statistics** flags the original as *no longer recorded* (`entity_no_longer_recorded`). Use the fix offered there to delete its old long-term statistics, or leave it (it does no harm).
+- The new aggregate sensors start with empty history; nothing is copied over.
+
 ## Efficiency
 
 This is designed to run forever in the background and cost close to nothing.
@@ -136,8 +187,8 @@ This is designed to run forever in the background and cost close to nothing.
 
 ## Security
 
-- No web UI, no listening sockets, no outbound connections, no cloud. `iot_class: local_polling`.
-- Read-only. It opens files under `/proc` and `/sys/class/thermal`, and calls `statvfs`/`stat` on `/config` and the recorder DB. The reports make read-only `SELECT`s and read-only Supervisor API calls using the access Home Assistant Core already has. Host Vitals never deletes, prunes or changes anything.
+- No web UI of its own, no listening sockets, no outbound connections, no cloud. `iot_class: local_polling`.
+- Read-only, with one exception. It opens files under `/proc` and `/sys/class/thermal`, and calls `statvfs`/`stat` on `/config` and the recorder DB. The reports make read-only `SELECT`s and read-only Supervisor API calls using the access Home Assistant Core already has. The one thing it writes is `packages/host_vitals_recorder.yaml`, and only after you confirm it for an aggregate (see above). It never deletes, prunes or changes anything else.
 - It needs no add-on, no privileged access and no protection-mode changes.
 
 ## Does a custom component see the right data?
