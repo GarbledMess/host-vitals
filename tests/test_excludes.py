@@ -126,3 +126,23 @@ async def test_file_merges_with_existing_recorder_block(hass: HomeAssistant, con
     assert conf["recorder"]["exclude"]["entities"] == [
         "sensor.mine", "sensor.plug_voltage", "sensor.router_cpu"
     ]
+
+
+async def test_exclude_is_on_by_default(hass: HomeAssistant, config_dir: Path) -> None:
+    """The point is fewer writes, so excluding the original is the default."""
+    (config_dir / "packages").mkdir()
+    entry = await _setup(hass)
+    flow = await hass.config_entries.subentries.async_init(
+        (entry.entry_id, "aggregate"), context={"source": "user"}
+    )
+    # Submit the form as shown, without touching the tickbox...
+    r = await hass.config_entries.subentries.async_configure(
+        flow["flow_id"], {"source": "sensor.plug_voltage", "stats": ["avg"], "window": "5"}
+    )
+    # ...the confirm screen still comes first, with "yes" pre-ticked.
+    assert r["step_id"] == "confirm_exclude"
+    r = await hass.config_entries.subentries.async_configure(r["flow_id"], {})
+    assert r["type"] is FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+    assert next(iter(entry.subentries.values())).data["exclude_source"] is True
+    assert "sensor.plug_voltage" in (config_dir / "packages" / excludes.FILE_NAME).read_text()

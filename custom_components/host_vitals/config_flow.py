@@ -394,7 +394,7 @@ class AggregateSubentryFlow(ConfigSubentryFlow):
                         CONF_WINDOW, default=str(defaults.get(CONF_WINDOW, DEFAULT_WINDOW))
                     ): _window_selector(),
                     vol.Required(
-                        CONF_EXCLUDE_SOURCE, default=defaults.get(CONF_EXCLUDE_SOURCE, False)
+                        CONF_EXCLUDE_SOURCE, default=defaults.get(CONF_EXCLUDE_SOURCE, True)
                     ): selector.BooleanSelector(),
                 }
             ),
@@ -433,7 +433,7 @@ class AggregateSubentryFlow(ConfigSubentryFlow):
         return self.async_show_form(
             step_id="confirm_exclude",
             data_schema=vol.Schema(
-                {vol.Required("approve", default=False): selector.BooleanSelector()}
+                {vol.Required("approve", default=True): selector.BooleanSelector()}
             ),
             description_placeholders={
                 "source": source,

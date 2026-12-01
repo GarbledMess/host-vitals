@@ -146,7 +146,7 @@ Some sensors update every few seconds (smart plug voltage and current, router CP
 
 ### Stop recording the original
 
-The aggregate alone doesn't save anything: the source still writes every update. To stop that, tick **Stop recording the original** when adding the aggregate (or later in Reconfigure). A second screen shows exactly what will happen and asks you to confirm.
+The aggregate alone doesn't save anything: the source still writes every update. So **Stop recording the original** is ticked by default when you add an aggregate (untick it to keep recording the source; you can change it later in Reconfigure). A second screen shows exactly what will happen and asks you to confirm before anything is written.
 
 Home Assistant reads the recorder's exclude list from YAML once, at startup; there's no way to change it while running. So Host Vitals writes its own file, `packages/host_vitals_recorder.yaml`:
 

@@ -92,15 +92,15 @@ async def test_subentry_flow(hass: HomeAssistant) -> None:
     assert result["type"] is FlowResultType.FORM
     for source, error in (("sensor.plug_energy", "source_counter"), ("sensor.mode", "source_not_numeric")):
         r = await hass.config_entries.subentries.async_configure(
-            result["flow_id"], {"source": source, "stats": ["avg"], "window": "5"}
+            result["flow_id"], {"source": source, "stats": ["avg"], "window": "5", "exclude_source": False}
         )
         assert r["errors"] == {"source": error}
     r = await hass.config_entries.subentries.async_configure(
-        result["flow_id"], {"source": "sensor.plug_voltage", "stats": [], "window": "5"}
+        result["flow_id"], {"source": "sensor.plug_voltage", "stats": [], "window": "5", "exclude_source": False}
     )
     assert r["errors"] == {"stats": "no_stats"}
     r = await hass.config_entries.subentries.async_configure(
-        result["flow_id"], {"source": "sensor.plug_voltage", "stats": ["max", "avg"], "window": "5"}
+        result["flow_id"], {"source": "sensor.plug_voltage", "stats": ["max", "avg"], "window": "5", "exclude_source": False}
     )
     assert r["type"] is FlowResultType.CREATE_ENTRY
     assert r["title"] == "Plug voltage: average, max per 5 min"
@@ -116,7 +116,7 @@ async def test_subentry_flow(hass: HomeAssistant) -> None:
     # A second aggregate of the same source is refused.
     result = await start()
     r = await hass.config_entries.subentries.async_configure(
-        result["flow_id"], {"source": "sensor.plug_voltage", "stats": ["min"], "window": "1"}
+        result["flow_id"], {"source": "sensor.plug_voltage", "stats": ["min"], "window": "1", "exclude_source": False}
     )
     assert r["errors"] == {"source": "already_aggregated"}
 
@@ -126,7 +126,7 @@ async def test_subentry_flow(hass: HomeAssistant) -> None:
         context={"source": "reconfigure", "subentry_id": sub.subentry_id},
     )
     r = await hass.config_entries.subentries.async_configure(
-        result["flow_id"], {"stats": ["min", "avg", "max"], "window": "15"}
+        result["flow_id"], {"stats": ["min", "avg", "max"], "window": "15", "exclude_source": False}
     )
     assert r["type"] is FlowResultType.ABORT and r["reason"] == "reconfigure_successful"
     await hass.async_block_till_done()
@@ -140,7 +140,7 @@ async def test_subentry_flow(hass: HomeAssistant) -> None:
         context={"source": "reconfigure", "subentry_id": sub.subentry_id},
     )
     await hass.config_entries.subentries.async_configure(
-        result["flow_id"], {"stats": ["avg"], "window": "15"}
+        result["flow_id"], {"stats": ["avg"], "window": "15", "exclude_source": False}
     )
     await hass.async_block_till_done()
     assert hass.states.get("sensor.plug_voltage_min") is None

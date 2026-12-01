@@ -274,7 +274,7 @@
             "source": "A numeric sensor. Counters (energy totals and the like) can't be averaged and are refused.",
             "stats": "Each one becomes its own sensor with long-term statistics.",
             "window": "Each new sensor writes exactly one value per window, lined up with the clock.",
-            "exclude_source": "Host Vitals adds the source to its own packages file so the recorder skips it after a restart. You confirm on the next screen. The source keeps working for automations and dashboards."
+            "exclude_source": "On by default, since the point is fewer writes. Host Vitals adds the source to its own packages file so the recorder skips it after a restart; you confirm on the next screen. The source keeps working for automations and dashboards. Untick to keep recording it."
           }
         },
         "reconfigure": {
@@ -288,12 +288,12 @@
           "data_description": {
             "stats": "Removing one deletes nothing: its sensor stays but stops updating, and you can delete it.",
             "window": "Each new sensor writes exactly one value per window, lined up with the clock.",
-            "exclude_source": "Host Vitals adds the source to its own packages file so the recorder skips it after a restart. You confirm on the next screen. The source keeps working for automations and dashboards."
+            "exclude_source": "On by default, since the point is fewer writes. Host Vitals adds the source to its own packages file so the recorder skips it after a restart; you confirm on the next screen. The source keeps working for automations and dashboards. Untick to keep recording it."
           }
         },
         "confirm_exclude": {
           "title": "Stop recording the original?",
-          "description": "Host Vitals will add `{source}` to `{path}` in your config folder. Home Assistant merges it into your `recorder:` exclude list (needs `homeassistant: packages: !include_dir_named packages`). configuration.yaml is not changed.\n\n**After you restart Home Assistant:**\n- `{source}` is no longer written to the database. Its state still updates live.\n- Its old history stays until the recorder purges it.\n- Developer tools → Statistics will flag it as no longer recorded. Fix it there to delete its old long-term statistics, or leave it.\n- The new aggregate sensors start with empty history.\n\nUntick to add the aggregate without excluding the original.",
+          "description": "Host Vitals will add `{source}` to `{path}` in your config folder. Home Assistant merges it into your `recorder:` exclude list (needs `homeassistant: packages: !include_dir_named packages`). configuration.yaml is not changed.\n\n**After you restart Home Assistant:**\n- `{source}` is no longer written to the database. Its state still updates live.\n- Its old history stays until the recorder purges it.\n- Developer tools → Statistics will flag it as no longer recorded. Fix it there to delete its old long-term statistics, or leave it.\n- The new aggregate sensors start with empty history.\n\nUntick and submit to add the aggregate but keep recording the original.",
           "data": {
             "approve": "Yes, write the file"
           }
