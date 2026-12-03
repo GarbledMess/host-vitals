@@ -7,17 +7,20 @@ operations per poll; trend fits run once per slow tick (every 5 minutes).
 warning and problem thresholds, so a value has to be bad for most of that
 window to raise anything: a single spike, such as one long stall while
 Home Assistant starts, can't do it on its own. They clear with hysteresis, at 90 % of the
-threshold (a point or two below it for swap and disk fill, which move slowly
-and in steps), so a value hovering at the line doesn't flap. Polls with no reading
+threshold (a point below it for disk fill, which moves slowly and in steps), so a value hovering at the line doesn't flap. Polls with no reading
 (for disk latency: no requests completed) count as having nothing wrong: a
 finding clears once the window holds no readings at all, and a window that is
 mostly empty can lower or clear a finding but not raise one.
 
 *Trend* checks fit a straight line through the recent history of slow-moving
-values (disk fill, memory, swap, Home Assistant's own memory, recorder DB
-size) and estimate when they will cross a limit. The rate used is the lower of
+values (disk fill, memory, Home Assistant's own memory, recorder DB and estimate when they will cross a limit. The rate used is the lower of
 the whole-history fit and the last few hours, so a finding clears soon after
 the growth actually stops instead of waiting for old history to age out.
+
+There is deliberately no check on how full swap is. Linux moves idle pages
+into swap even with plenty of RAM free, and leaves them there afterwards, so
+swap fill alone says little. Swapping that actually hurts shows up as memory
+pressure (tasks stalled waiting for memory), which has its own check.
 """
 
 from __future__ import annotations
@@ -74,7 +77,7 @@ class NowRule:
     problem: float
     hint: str
     # Clear this many units below the threshold instead of at 90 % of it. For
-    # slow, step-like values (swap, disk fill) that rarely fall far once up.
+    # slow, step-like values (disk fill) that rarely fall far once up.
     clear_margin: float | None = None
 
     def clear_at(self, threshold: float) -> float:
@@ -117,7 +120,6 @@ CATEGORY = {
     "read_latency": "io",
     "memory_pressure_some": "memory",
     "memory_used": "memory",
-    "swap_used": "memory",
     "cpu_pressure_some": "cpu",
     "cpu": "cpu",
     "cpu_temperature": "cpu",
@@ -134,7 +136,8 @@ SYSTEM_RULES = (
     NowRule("io_pressure_some", "I/O pressure", "%", 10, 25,
             "Tasks are stalling on disk I/O. Run Analyze recorder to find what is writing the most."),
     NowRule("memory_pressure_some", "Memory pressure", "%", 5, 20,
-            "The system is short of RAM and reclaiming memory. Check add-on memory in Analyze storage."),
+            "The system is short of RAM and reclaiming memory. A high Swap activity at the same time "
+            "means it is swapping. Check add-on memory in Analyze storage."),
     NowRule("cpu_pressure_some", "CPU pressure", "%", 30, 60,
             "Tasks are queuing for the CPU."),
     NowRule("iowait", "CPU iowait", "%", 20, 40,
@@ -143,9 +146,6 @@ SYSTEM_RULES = (
             "The CPU is nearly saturated."),
     NowRule("memory_used", "Memory used", "%", 85, 95,
             "Memory is nearly full. Check add-on memory in Analyze storage."),
-    NowRule("swap_used", "Swap used", "%", 50, 80,
-            "Memory has spilled into swap. Pages stay in swap after the pressure is over, "
-            "so this matters most while Swap activity is also high.", clear_margin=2),
     NowRule("disk_used", "Data disk used", "%", 85, 95,
             "The data disk is filling up. Run Analyze storage to see what is using it.",
             clear_margin=1),
@@ -167,8 +167,6 @@ TREND_RULES = (
               "At the current rate the data disk will be nearly full. Run Analyze storage to see what is growing."),
     TrendRule("memory_used", "Memory", "%", 95, 2 * DAY, 6 * 3600,
               "Memory use is climbing steadily, which often means a leak in an add-on or integration."),
-    TrendRule("swap_used", "Swap", "%", 90, 2 * DAY, 6 * 3600,
-              "Swap use is climbing steadily."),
     TrendRule("ha_memory", "Home Assistant memory", "MiB", None, 0, 0,
               "Home Assistant's own memory keeps growing, which often means a leak in an integration. "
               "A restart frees it for now.", max_growth_per_day=150),

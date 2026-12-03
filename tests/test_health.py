@@ -40,12 +40,17 @@ def test_levels_and_hysteresis():
     assert run(mon, {"memory_used": 84}) == {}  # needs 85 to raise again
 
 
-def test_swap_and_disk_clear_just_below_threshold():
+def test_swap_fill_alone_never_alerts():
+    # Idle pages parked in swap with RAM free: no finding, now or forecast.
     mon = health.HealthMonitor(interval=300)
-    assert run(mon, {"swap_used": 52})["swap_used"].level == health.WARNING
-    assert "swap_used" in run(mon, {"swap_used": 49})  # within 2 points: held
-    assert run(mon, {"swap_used": 47}) == {}  # parked swap below the line clears
-    assert run(mon, {"swap_used": 49}) == {}
+    assert run(mon, {"swap_used": 95, "memory_used": 40}, n=3) == {}
+    for i in range(145):
+        mon.add_sample("swap_used", i * 300.0, 20 + i * 0.5)  # steady climb
+    assert run(mon, {"swap_used": 92}, trends=True) == {}
+
+
+def test_disk_clears_just_below_threshold():
+    mon = health.HealthMonitor(interval=300)
     assert run(mon, {"disk_used": 96})["disk_used"].level == health.PROBLEM
     assert run(mon, {"disk_used": 94.5})["disk_used"].level == health.PROBLEM
     assert run(mon, {"disk_used": 93})["disk_used"].level == health.WARNING
