@@ -209,6 +209,8 @@ Do step 1 first. The new sensors then get the same entity IDs, so history, graph
 
 Then go to **Settings → Devices & services → Add integration → Host Vitals**. The form pre-selects the disk that holds `/config` and the interface with the default route. On a Home Assistant Green the eMMC is usually `mmcblk0` and a microSD card `mmcblk1`. Pick both to compare. You can change any of this later with **Configure**.
 
+**Icon:** the integration ships its own icon and logo in `custom_components/host_vitals/brand/`. Home Assistant 2026.3 and later shows them under **Settings → Devices & services** with no extra setup; a browser refresh may be needed after updating. HACS's own list still loads icons from `brands.home-assistant.io`, so it shows a placeholder there.
+
 ## Reading the numbers
 
 Rate sensors show *unknown* for the first interval after start-up, while a baseline is taken.
