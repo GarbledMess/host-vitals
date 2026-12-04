@@ -102,6 +102,10 @@ async def test_subentry_flow(hass: HomeAssistant) -> None:
     r = await hass.config_entries.subentries.async_configure(
         result["flow_id"], {"source": "sensor.plug_voltage", "stats": ["max", "avg"], "window": "5", "exclude_source": False}
     )
+    # A summary of the rows a day comes before saving.
+    assert r["type"] is FlowResultType.FORM and r["step_id"] == "summary"
+    assert "at most **576 rows a day**" in r["description_placeholders"]["savings"]
+    r = await hass.config_entries.subentries.async_configure(r["flow_id"], {})
     assert r["type"] is FlowResultType.CREATE_ENTRY
     assert r["title"] == "Plug voltage: average, max per 5 min"
     await hass.async_block_till_done()
@@ -128,6 +132,11 @@ async def test_subentry_flow(hass: HomeAssistant) -> None:
     r = await hass.config_entries.subentries.async_configure(
         result["flow_id"], {"stats": ["min", "avg", "max"], "window": "15", "exclude_source": False}
     )
+    assert r["step_id"] == "summary"
+    savings = r["description_placeholders"]["savings"]
+    assert "Now the aggregate writes at most **576 rows a day**" in savings
+    assert "at most **288 rows a day**" in savings
+    r = await hass.config_entries.subentries.async_configure(r["flow_id"], {})
     assert r["type"] is FlowResultType.ABORT and r["reason"] == "reconfigure_successful"
     await hass.async_block_till_done()
     assert entry.subentries[sub.subentry_id].data["window"] == 15
@@ -139,9 +148,10 @@ async def test_subentry_flow(hass: HomeAssistant) -> None:
         (entry.entry_id, "aggregate"),
         context={"source": "reconfigure", "subentry_id": sub.subentry_id},
     )
-    await hass.config_entries.subentries.async_configure(
+    r = await hass.config_entries.subentries.async_configure(
         result["flow_id"], {"stats": ["avg"], "window": "15", "exclude_source": False}
     )
+    await hass.config_entries.subentries.async_configure(r["flow_id"], {})
     await hass.async_block_till_done()
     assert hass.states.get("sensor.plug_voltage_min") is None
     assert er.async_get(hass).async_get("sensor.plug_voltage_min") is None

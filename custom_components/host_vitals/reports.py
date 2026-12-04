@@ -119,8 +119,10 @@ async def recorder_report(hass: HomeAssistant, hours: int, limit: int) -> dict[s
 
     by_integration: dict[str, int] = {}
     window_rows = 0
+    rates: dict[str, int] = {}
     for entity_id, rows in raw.pop("all"):
         window_rows += rows
+        rates[entity_id] = round(rows * 24 / hours)
         key = integration(entity_id)
         by_integration[key] = by_integration.get(key, 0) + rows
     for row in raw["top"]:
@@ -137,6 +139,9 @@ async def recorder_report(hass: HomeAssistant, hours: int, limit: int) -> dict[s
             {"integration": k, "rows": v}
             for k, v in sorted(by_integration.items(), key=lambda kv: -kv[1])[:limit]
         ],
+        # Rows a day for every entity, for the aggregate screens. Taken out
+        # before the report is returned from the action (it can be long).
+        "rates": rates,
     }
 
 

@@ -135,6 +135,14 @@ Some sensors update every few seconds (smart plug voltage and current, router CP
 - **Values to keep**: any of average, minimum, maximum. Each becomes its own sensor, e.g. `sensor.plug_voltage_average`.
 - **Window**: 1, 5, 10, 15, 30 or 60 minutes, lined up with the clock (a 5 min window closes at :00, :05, :10 …).
 
+**What it saves.** Before anything is saved, the next screen compares rows a day:
+- The aggregate writes at most *values × (1,440 ÷ window minutes)* rows a day, e.g. 288 for one average per 5 min. It's a ceiling: Home Assistant writes no row when a value doesn't change.
+- If you've run the recorder report since Home Assistant last started, it also shows what the source wrote in the report's window, scaled to a day, and the saving in rows and %. For example: *the report counted about 10,080 rows a day; the aggregate writes at most 288; the original stops being recorded, so this saves about 9,792 rows a day (97 %)*.
+- If **Stop recording the original** is unticked, it says the aggregate adds rows rather than saving any, and what ticking it would save. If the settings would write more than the source did, it says so.
+- Without a report it shows only the aggregate's figure. The report's figures are kept in memory, so they're gone after a restart.
+- The candidate list on the Add form shows the same estimate for one average per 5 min, and **Reconfigure** shows the current figures and, after you submit, the before and after.
+- Counts are rows in the recorder's `states` table. Long-term statistics are left out: each aggregate value gets its own statistics, and an excluded source stops getting new ones.
+
 **How the values are worked out**
 - Each aggregate listens to every update of the source but writes its own state only once per window, at the end. No attributes, so each write is one small row.
 - The average is time-weighted: each value counts for as long as it was the current reading, which is how Home Assistant's long-term statistics compute their mean. A spike that lasts 2 seconds barely moves it; min and max catch it.

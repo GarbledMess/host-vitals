@@ -48,6 +48,9 @@ async def _add(hass, entry, exclude: bool, approve: bool | None):
         assert r["type"] is FlowResultType.FORM and r["step_id"] == "confirm_exclude"
         assert "packages/host_vitals_recorder.yaml" in r["description_placeholders"]["path"]
         r = await hass.config_entries.subentries.async_configure(r["flow_id"], {"approve": approve})
+    elif r["type"] is FlowResultType.FORM:
+        assert r["step_id"] == "summary"
+        r = await hass.config_entries.subentries.async_configure(r["flow_id"], {})
     assert r["type"] is FlowResultType.CREATE_ENTRY
     await hass.async_block_till_done()
 
