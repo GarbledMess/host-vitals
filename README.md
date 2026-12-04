@@ -132,7 +132,7 @@ Some sensors update every few seconds (smart plug voltage and current, router CP
 
 **Add one:** **Settings → Devices & services → Host Vitals → Add aggregate**. If you've run the recorder report, the form lists the noisiest candidates and pre-fills the top one. Pick:
 - **Source sensor**: any numeric sensor. Counters (state class `total` / `total_increasing`, such as energy meters) are refused, since their average means nothing; their long-term statistics already handle them.
-- **Values to keep**: any of average, minimum, maximum. Each becomes its own sensor, e.g. `sensor.plug_voltage_average`.
+- **Values to keep**: any of average, minimum, maximum. Each becomes its own sensor, e.g. `sensor.plug_voltage_average`. The sensors show on the source's device page (the plug, the router), as Home Assistant's own Statistics helper does, and under the aggregate on the Host Vitals page. A source without a device gives sensors without one.
 - **Window**: 1, 5, 10, 15, 30 or 60 minutes, lined up with the clock (a 5 min window closes at :00, :05, :10 …).
 
 **What it saves.** Before anything is saved, the next screen compares rows a day:
@@ -148,6 +148,7 @@ Some sensors update every few seconds (smart plug voltage and current, router CP
 - The average is time-weighted: each value counts for as long as it was the current reading, which is how Home Assistant's long-term statistics compute their mean. A spike that lasts 2 seconds barely moves it; min and max catch it.
 - Min and max include the value carried over from the previous window, if it was still the reading for part of this one.
 - Time when the source is unavailable or not a number is left out. If it was unavailable for the whole window, the aggregates show *unavailable* for that window.
+- Host Vitals never enables, disables or renames the source. *Stop recording the original* only adds it to the recorder's exclude list.
 - Unit and device class are copied from the source; state class is always `measurement`, so the aggregates get long-term statistics.
 - After a restart each aggregate shows its last value until its first window closes. That first window only covers the time since the restart.
 - **Reconfigure** changes the values or the window and keeps the entity IDs. Dropping a value removes its sensor. Deleting the aggregate removes its sensors.
