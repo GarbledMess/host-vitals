@@ -63,7 +63,8 @@ async def run_recorder_report(
     hass: HomeAssistant, hours: int = 24, limit: int = 15, notify: bool = True
 ) -> dict[str, Any]:
     result = await _exclusive(hass, reports.recorder_report(hass, hours, limit))
-    hass.data[LAST_RECORDER_REPORT] = result
+    rates = result.pop("rates", {})
+    hass.data[LAST_RECORDER_REPORT] = {**result, "rates": rates}
     if notify:
         persistent_notification.async_create(
             hass,

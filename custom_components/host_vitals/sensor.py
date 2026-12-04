@@ -28,7 +28,8 @@ from homeassistant.const import (
 from homeassistant.config_entries import ConfigSubentry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
-from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
+from homeassistant.helpers.device import async_entity_id_to_device
+from homeassistant.helpers.device_registry import DeviceEntry, DeviceEntryType, DeviceInfo
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
@@ -423,7 +424,14 @@ def _aggregate_entities(
 ) -> list[AggregateEntity]:
     data = subentry.data
     tracker = AggregateTracker(hass, data[CONF_SOURCE], int(data[CONF_WINDOW]))
-    entities = [AggregateEntity(tracker, subentry, stat) for stat in STATS if stat in data[CONF_STATS]]
+    # Show the aggregates on the source's device (the router, the plug ...),
+    # the way Home Assistant's own helpers such as Statistics do.
+    device = async_entity_id_to_device(hass, data[CONF_SOURCE])
+    entities = [
+        AggregateEntity(tracker, subentry, stat, device)
+        for stat in STATS
+        if stat in data[CONF_STATS]
+    ]
     # A value dropped in Reconfigure: remove its sensor rather than leave it
     # behind as "unavailable".
     keep = {e.unique_id for e in entities}
@@ -453,8 +461,15 @@ class AggregateEntity(RestoreSensor):
     _attr_should_poll = False
     _attr_state_class = SensorStateClass.MEASUREMENT
 
-    def __init__(self, tracker: AggregateTracker, subentry: ConfigSubentry, stat: str) -> None:
+    def __init__(
+        self,
+        tracker: AggregateTracker,
+        subentry: ConfigSubentry,
+        stat: str,
+        device: DeviceEntry | None = None,
+    ) -> None:
         self._tracker = tracker
+        self.device_entry = device
         self._stat = stat
         data = subentry.data
         # The window is left out of the name (it's in the aggregate's title),

@@ -40,6 +40,7 @@ from .aggregate import (
     decimals,
     parse,
 )
+from .savings import candidate_line, report_figure, savings_text
 from .const import (
     CONF_DISKS,
     CONF_INTERFACES,
@@ -314,18 +315,47 @@ class AggregateSubentryFlow(ConfigSubentryFlow):
 
     _pending: dict[str, Any]
 
-    def _candidates(self) -> tuple[list[str], str]:
-        from .reports import aggregate_candidates  # noqa: PLC0415
+    def _report(self) -> dict[str, Any] | None:
         from .services import LAST_RECORDER_REPORT  # noqa: PLC0415
 
-        report = self.hass.data.get(LAST_RECORDER_REPORT)
+        return self.hass.data.get(LAST_RECORDER_REPORT)
+
+    def _candidates(self) -> tuple[list[str], str]:
+        from .reports import aggregate_candidates  # noqa: PLC0415
+
+        report = self._report()
         if not report:
             return [], "Run the recorder report first to see which sensors write the most."
         found = aggregate_candidates(self.hass, report["top"])
         if not found:
             return [], "The last recorder report found no noisy numeric sensors without an aggregate."
-        lines = "\n".join(f"- `{c['entity_id']}`: {c['rows_per_day']:,} rows/day" for c in found)
+        lines = "\n".join(
+            candidate_line(c["entity_id"], c["rows_per_day"], [STAT_AVG], DEFAULT_WINDOW)
+            for c in found
+        )
         return [c["entity_id"] for c in found], f"Noisy sensors from the last recorder report:\n{lines}"
+
+    def _savings(self, exclude: bool | None = None) -> str:
+        """The rows-a-day comparison for the pending settings.
+
+        ``exclude`` overrides the pending tickbox: the confirm screen shows
+        the saving as it will be once the file is approved.
+        """
+        current = None
+        if self.source == "reconfigure":
+            data = self._get_reconfigure_subentry().data
+            source = data[CONF_SOURCE]
+            current = (list(data[CONF_STATS]), int(data[CONF_WINDOW]))
+        else:
+            source = self._pending[CONF_SOURCE]
+        return savings_text(
+            source,
+            self._pending[CONF_STATS],
+            self._pending[CONF_WINDOW],
+            bool(self._pending.get(CONF_EXCLUDE_SOURCE)) if exclude is None else exclude,
+            report_figure(self._report(), source),
+            current,
+        )
 
     def _check_source(self, entity_id: str) -> str | None:
         state = self.hass.states.get(entity_id)
@@ -372,7 +402,7 @@ class AggregateSubentryFlow(ConfigSubentryFlow):
                 }
                 if user_input.get(CONF_EXCLUDE_SOURCE):
                     return await self.async_step_confirm_exclude()
-                return self._finish()
+                return await self.async_step_summary()
         defaults = user_input or {}
         suggested = defaults.get(CONF_SOURCE) or (candidates[0] if candidates else None)
         source_key = (
@@ -425,7 +455,10 @@ class AggregateSubentryFlow(ConfigSubentryFlow):
     async def async_step_confirm_exclude(
         self, user_input: dict[str, Any] | None = None
     ) -> SubentryFlowResult:
-        """Explicit approval before Host Vitals writes the packages file."""
+        """Explicit approval before Host Vitals writes the packages file.
+
+        Also shows the rows-a-day comparison, as the summary step does.
+        """
         if user_input is not None:
             self._pending[CONF_EXCLUDE_SOURCE] = bool(user_input.get("approve"))
             return self._finish()
@@ -438,7 +471,20 @@ class AggregateSubentryFlow(ConfigSubentryFlow):
             description_placeholders={
                 "source": source,
                 "path": f"{PACKAGES_DIR}/{FILE_NAME}",
+                "savings": self._savings(exclude=True),
             },
+        )
+
+    async def async_step_summary(
+        self, user_input: dict[str, Any] | None = None
+    ) -> SubentryFlowResult:
+        """What the aggregate will write compared with its source, before saving."""
+        if user_input is not None:
+            return self._finish()
+        return self.async_show_form(
+            step_id="summary",
+            data_schema=vol.Schema({}),
+            description_placeholders={"savings": self._savings()},
         )
 
     async def async_step_reconfigure(
@@ -459,7 +505,7 @@ class AggregateSubentryFlow(ConfigSubentryFlow):
                 }
                 if now and not was:
                     return await self.async_step_confirm_exclude()
-                return self._finish()
+                return await self.async_step_summary()
             errors[CONF_STATS] = "no_stats"
         return self.async_show_form(
             step_id="reconfigure",
@@ -476,5 +522,14 @@ class AggregateSubentryFlow(ConfigSubentryFlow):
                 }
             ),
             errors=errors,
-            description_placeholders={"source": subentry.data[CONF_SOURCE]},
+            description_placeholders={
+                "source": subentry.data[CONF_SOURCE],
+                "savings": savings_text(
+                    subentry.data[CONF_SOURCE],
+                    list(subentry.data[CONF_STATS]),
+                    int(subentry.data[CONF_WINDOW]),
+                    bool(subentry.data.get(CONF_EXCLUDE_SOURCE)),
+                    report_figure(self._report(), subentry.data[CONF_SOURCE]),
+                ),
+            },
         )

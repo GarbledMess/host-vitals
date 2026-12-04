@@ -102,6 +102,10 @@ async def test_subentry_flow(hass: HomeAssistant) -> None:
     r = await hass.config_entries.subentries.async_configure(
         result["flow_id"], {"source": "sensor.plug_voltage", "stats": ["max", "avg"], "window": "5", "exclude_source": False}
     )
+    # A summary of the rows a day comes before saving.
+    assert r["type"] is FlowResultType.FORM and r["step_id"] == "summary"
+    assert "at most **576 rows a day**" in r["description_placeholders"]["savings"]
+    r = await hass.config_entries.subentries.async_configure(r["flow_id"], {})
     assert r["type"] is FlowResultType.CREATE_ENTRY
     assert r["title"] == "Plug voltage: average, max per 5 min"
     await hass.async_block_till_done()
@@ -128,6 +132,11 @@ async def test_subentry_flow(hass: HomeAssistant) -> None:
     r = await hass.config_entries.subentries.async_configure(
         result["flow_id"], {"stats": ["min", "avg", "max"], "window": "15", "exclude_source": False}
     )
+    assert r["step_id"] == "summary"
+    savings = r["description_placeholders"]["savings"]
+    assert "Now the aggregate writes at most **576 rows a day**" in savings
+    assert "at most **288 rows a day**" in savings
+    r = await hass.config_entries.subentries.async_configure(r["flow_id"], {})
     assert r["type"] is FlowResultType.ABORT and r["reason"] == "reconfigure_successful"
     await hass.async_block_till_done()
     assert entry.subentries[sub.subentry_id].data["window"] == 15
@@ -139,9 +148,10 @@ async def test_subentry_flow(hass: HomeAssistant) -> None:
         (entry.entry_id, "aggregate"),
         context={"source": "reconfigure", "subentry_id": sub.subentry_id},
     )
-    await hass.config_entries.subentries.async_configure(
+    r = await hass.config_entries.subentries.async_configure(
         result["flow_id"], {"stats": ["avg"], "window": "15", "exclude_source": False}
     )
+    await hass.config_entries.subentries.async_configure(r["flow_id"], {})
     await hass.async_block_till_done()
     assert hass.states.get("sensor.plug_voltage_min") is None
     assert er.async_get(hass).async_get("sensor.plug_voltage_min") is None
@@ -212,3 +222,46 @@ async def test_aggregate_entities(hass: HomeAssistant, freezer: FrozenDateTimeFa
     assert hass.states.get(avg_id).state == "231.0"
 
     assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_aggregates_join_source_device(hass: HomeAssistant) -> None:
+    """The aggregates show on the source's device; the source is left alone."""
+    from homeassistant.helpers import device_registry as dr
+
+    other = MockConfigEntry(domain="unifi")
+    other.add_to_hass(hass)
+    device = dr.async_get(hass).async_get_or_create(
+        config_entry_id=other.entry_id, identifiers={("unifi", "router")}, name="Router"
+    )
+    registry = er.async_get(hass)
+    src = registry.async_get_or_create(
+        "sensor", "unifi", "router_cpu_temp", suggested_object_id="router_cpu_temperature",
+        config_entry=other, device_id=device.id,
+    )
+    hass.states.async_set(
+        src.entity_id, "52.5", {"unit_of_measurement": "°C", "state_class": "measurement"}
+    )
+    entry = _entry(
+        [
+            ConfigSubentryData(
+                subentry_type="aggregate",
+                title="Router CPU temperature: average, max per 5 min",
+                unique_id=src.entity_id,
+                data={"source": src.entity_id, "stats": ["avg", "max"], "window": 5,
+                      "name": "Router CPU temperature", "exclude_source": True},
+            )
+        ]
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    for eid in ("sensor.router_cpu_temperature_average", "sensor.router_cpu_temperature_max"):
+        reg = registry.async_get(eid)
+        assert reg is not None and reg.device_id == device.id
+        assert reg.disabled_by is None
+    # The source keeps its device and stays enabled.
+    src = registry.async_get(src.entity_id)
+    assert src.disabled_by is None and src.device_id == device.id
+    # Our config entry isn't added to someone else's device.
+    assert entry.entry_id not in dr.async_get(hass).async_get(device.id).config_entries

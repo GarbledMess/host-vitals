@@ -38,6 +38,13 @@ async def test_recorder_report(hass: HomeAssistant) -> None:
     assert result["rows_in_window"] >= 33
     assert result["integrations"][0]["integration"].startswith("sensor")
 
+    # The per-entity rates stay in memory for the aggregate screens; they
+    # aren't part of the action's response.
+    assert "rates" not in result
+    from custom_components.host_vitals.services import LAST_RECORDER_REPORT
+
+    assert hass.data[LAST_RECORDER_REPORT]["rates"]["sensor.quiet"] == 72
+
     md = reports.recorder_markdown(result)
     assert "`sensor.chatty`" in md and "| Entity |" in md
 
@@ -81,4 +88,14 @@ async def test_report_in_configure(hass: HomeAssistant) -> None:
         (entry.entry_id, "aggregate"), context={"source": "user"}
     )
     assert "no noisy numeric sensors" in flow["description_placeholders"]["candidates"]
+
+    # The confirm screen compares the report's figure with the aggregate.
+    r = await hass.config_entries.subentries.async_configure(
+        flow["flow_id"],
+        {"source": "sensor.chatty", "stats": ["avg"], "window": "5", "exclude_source": True},
+    )
+    assert r["step_id"] == "confirm_exclude"
+    savings = r["description_placeholders"]["savings"]
+    assert "The last recorder report (1 h) counted about **720 rows a day**" in savings
+    assert "saves about **432 rows a day (60 %)**" in savings
     assert await hass.config_entries.async_unload(entry.entry_id)
