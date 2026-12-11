@@ -41,12 +41,18 @@ from .aggregate import (
     CONF_SOURCE,
     CONF_STATS,
     CONF_UNIT,
+    CONF_KIND,
+    CONF_TARGET,
     CONF_WINDOW,
+    ALL_STATS,
+    KIND_NUMBER,
+    NUMERIC_STATS,
     STAT_AVG,
-    STAT_LABELS,
-    STATS,
+    STAT_CHANGES,
+    STAT_TIME_IN,
     SUBENTRY_AGGREGATE,
     AggregateTracker,
+    stat_label,
 )
 from .const import DOMAIN
 from .coordinator import HostVitalsCoordinator
@@ -423,13 +429,19 @@ def _aggregate_entities(
     hass: HomeAssistant, entry: HostVitalsConfigEntry, subentry: ConfigSubentry
 ) -> list[AggregateEntity]:
     data = subentry.data
-    tracker = AggregateTracker(hass, data[CONF_SOURCE], int(data[CONF_WINDOW]))
+    tracker = AggregateTracker(
+        hass,
+        data[CONF_SOURCE],
+        int(data[CONF_WINDOW]),
+        kind=data.get(CONF_KIND, KIND_NUMBER),
+        target=data.get(CONF_TARGET),
+    )
     # Show the aggregates on the source's device (the router, the plug ...),
     # the way Home Assistant's own helpers such as Statistics do.
     device = async_entity_id_to_device(hass, data[CONF_SOURCE])
     entities = [
         AggregateEntity(tracker, subentry, stat, device)
-        for stat in STATS
+        for stat in ALL_STATS
         if stat in data[CONF_STATS]
     ]
     # A value dropped in Reconfigure: remove its sensor rather than leave it
@@ -452,14 +464,14 @@ def _device_class(value: str | None) -> SensorDeviceClass | None:
 
 
 class AggregateEntity(RestoreSensor):
-    """One of avg/min/max over a window of a source sensor.
+    """One value over a window of a source: average, most common, changes ...
 
     Writes its state once per window, at the end of the window. No extra
-    attributes, so each write is one small recorder row.
+    attributes, so each write is one small recorder row. Most common and last
+    are text states (no long-term statistics); the rest are measurements.
     """
 
     _attr_should_poll = False
-    _attr_state_class = SensorStateClass.MEASUREMENT
 
     def __init__(
         self,
@@ -475,8 +487,25 @@ class AggregateEntity(RestoreSensor):
         # The window is left out of the name (it's in the aggregate's title),
         # so changing the window keeps the entity id and its history.
         name = data.get(CONF_NAME) or tracker.info.name
-        self._attr_name = f"{name} {STAT_LABELS[stat]}"
+        self._attr_name = f"{name} {stat_label(stat, data.get(CONF_TARGET))}"
         self._attr_unique_id = f"{subentry.subentry_id}_{stat}"
+        self._attr_extra_state_attributes = None
+        self._round: int | None = None
+        if stat not in NUMERIC_STATS:
+            # Most common / last: the source's state as text.
+            self._attr_state_class = None
+            return
+        self._attr_state_class = SensorStateClass.MEASUREMENT
+        if stat == STAT_CHANGES:
+            self._attr_icon = "mdi:swap-horizontal"
+            self._attr_suggested_display_precision = 0
+            return
+        if stat == STAT_TIME_IN:
+            self._attr_native_unit_of_measurement = PERCENTAGE
+            self._attr_icon = "mdi:timer-outline"
+            self._round = 1
+            self._attr_suggested_display_precision = 1
+            return
         self._attr_native_unit_of_measurement = data.get(CONF_UNIT) or tracker.info.unit
         self._attr_device_class = _device_class(
             data.get(CONF_DEVICE_CLASS) or tracker.info.device_class
@@ -484,7 +513,6 @@ class AggregateEntity(RestoreSensor):
         precision = int(data.get(CONF_PRECISION, tracker.info.precision))
         self._round = precision + 2 if stat == STAT_AVG else None
         self._attr_suggested_display_precision = precision + (1 if stat == STAT_AVG else 0)
-        self._attr_extra_state_attributes = None
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
@@ -494,7 +522,7 @@ class AggregateEntity(RestoreSensor):
         self.async_on_remove(lambda: self._tracker.listeners.remove(self._on_window))
 
     @callback
-    def _on_window(self, stats: dict[str, float | None]) -> None:
+    def _on_window(self, stats: dict[str, Any]) -> None:
         value = stats[self._stat]
         self._attr_available = value is not None
         if value is not None:

@@ -41,8 +41,10 @@ async def _add(hass, entry, exclude: bool, approve: bool | None):
         (entry.entry_id, "aggregate"), context={"source": "user"}
     )
     r = await hass.config_entries.subentries.async_configure(
-        flow["flow_id"],
-        {"source": "sensor.plug_voltage", "stats": ["avg"], "window": "5", "exclude_source": exclude},
+        flow["flow_id"], {"source": "sensor.plug_voltage"}
+    )
+    r = await hass.config_entries.subentries.async_configure(
+        r["flow_id"], {"stats": ["avg"], "window": "5", "exclude_source": exclude},
     )
     if approve is not None:
         assert r["type"] is FlowResultType.FORM and r["step_id"] == "confirm_exclude"
@@ -140,7 +142,10 @@ async def test_exclude_is_on_by_default(hass: HomeAssistant, config_dir: Path) -
     )
     # Submit the form as shown, without touching the tickbox...
     r = await hass.config_entries.subentries.async_configure(
-        flow["flow_id"], {"source": "sensor.plug_voltage", "stats": ["avg"], "window": "5"}
+        flow["flow_id"], {"source": "sensor.plug_voltage"}
+    )
+    r = await hass.config_entries.subentries.async_configure(
+        r["flow_id"], {"stats": ["avg"], "window": "5"}
     )
     # ...the confirm screen still comes first, with "yes" pre-ticked.
     assert r["step_id"] == "confirm_exclude"

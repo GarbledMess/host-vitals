@@ -100,7 +100,7 @@ The same reports are also actions, for automations: `host_vitals.recorder_report
 The **recorder report** (action options `hours` and `limit`) runs one read-only query against the recorder database and shows:
 - the entities writing the most state rows, with rows per day, share of the total, how often their attributes changed, and a rough size;
 - the same totals grouped by integration, and the busiest event types;
-- **aggregate candidates**: numeric measurement sensors above 1,000 rows a day that don't have an aggregate yet (see below);
+- **aggregate candidates**: entities above 1,000 rows a day that don't have an aggregate yet: numeric measurement sensors and anything with a non-numeric state (see below);
 - a ready-to-paste `recorder: exclude:` snippet for entities above 1,000 rows a day.
 
 On a large SQLite database on a slow card the query can take tens of seconds. It runs in the recorder's own thread, so the UI stays responsive.
@@ -128,12 +128,23 @@ Run `docker image prune -a` only if you're happy to re-download any add-on you'v
 
 ## Aggregates: keep the values, write less
 
-Some sensors update every few seconds (smart plug voltage and current, router CPU). Every update is a row in the recorder database. An **aggregate** follows such a sensor and records only its average, min or max, once per window.
+Some entities update every few seconds (smart plug voltage and current, router CPU, a fan that rewrites its attributes, a status text that flips back and forth). Every update is a row in the recorder database. An **aggregate** follows such an entity and records only a summary of it, once per window.
 
-**Add one:** **Settings → Devices & services → Host Vitals → Add aggregate**. If you've run the recorder report, the form lists the noisiest candidates and pre-fills the top one. Pick:
-- **Source sensor**: any numeric sensor. Counters (state class `total` / `total_increasing`, such as energy meters) are refused, since their average means nothing; their long-term statistics already handle them.
-- **Values to keep**: any of average, minimum, maximum. Each becomes its own sensor, e.g. `sensor.plug_voltage_average`. The sensors show on the source's device page (the plug, the router), as Home Assistant's own Statistics helper does, and under the aggregate on the Host Vitals page. A source without a device gives sensors without one.
-- **Window**: 1, 5, 10, 15, 30 or 60 minutes, lined up with the clock (a 5 min window closes at :00, :05, :10 …).
+**Add one:** **Settings → Devices & services → Host Vitals → Add aggregate**. If you've run the recorder report, the form lists the noisiest candidates and pre-fills the top one.
+1. **Source entity**: any entity. Counters (state class `total` / `total_increasing`, such as energy meters) are refused, since their average means nothing; their long-term statistics already handle them. A sensor that is unknown/unavailable and has no unit or state class is refused until it has a state, because it can't be told whether it's a number.
+2. **Values to keep**: the next screen offers the values that fit the source. Each becomes its own sensor, e.g. `sensor.plug_voltage_average`. The sensors show on the source's device page (the plug, the router), as Home Assistant's own Statistics helper does, and under the aggregate on the Host Vitals page. A source without a device gives sensors without one.
+
+| Source | Values | Sensor state |
+|---|---|---|
+| A number (`sensor`, `number`, `input_number` with a numeric state) | **average** (time-weighted, default), **min**, **max** | a number with the source's unit, long-term statistics |
+| Anything else: text and enum sensors, `binary_sensor`, `switch`, `light`, `fan`, `cover`, `climate`, `person`, `select` … | **most common** (default): the state held longest in the window | text (no statistics) |
+| | **last**: the state at the end of the window | text (no statistics) |
+| | **changes**: how many times the state changed in the window | a count, long-term statistics |
+| | **time in state**: the % of the window spent in one state, e.g. `on` | %, long-term statistics |
+
+For time in state, **State to time** lists the states the source can have (an enum sensor's or select's options, a climate entity's HVAC modes, on/off for switches and binary sensors, open/closed for covers …) and accepts any state you type. It defaults to `on` (or `home`, `open`, `playing`) when the source has it, else to its current state. The sensor is named after it, e.g. `sensor.hall_motion_time_on` or `sensor.hall_heating_time_in_heat`.
+
+3. **Window**: 1, 5, 10, 15, 30 or 60 minutes, lined up with the clock (a 5 min window closes at :00, :05, :10 …).
 
 **What it saves.** Before anything is saved, the next screen compares rows a day:
 - The aggregate writes at most *values × (1,440 ÷ window minutes)* rows a day, e.g. 288 for one average per 5 min. It's a ceiling: Home Assistant writes no row when a value doesn't change.
@@ -148,10 +159,14 @@ Some sensors update every few seconds (smart plug voltage and current, router CP
 - The average is time-weighted: each value counts for as long as it was the current reading, which is how Home Assistant's long-term statistics compute their mean. A spike that lasts 2 seconds barely moves it; min and max catch it.
 - Min and max include the value carried over from the previous window, if it was still the reading for part of this one.
 - Time when the source is unavailable or not a number is left out. If it was unavailable for the whole window, the aggregates show *unavailable* for that window.
+- **Most common** is time-weighted the same way: the state that was current for the longest part of the window, so a one-second blip never wins, however often it happens. A tie goes to the state that is current at the end.
+- **Changes** counts state changes only; attribute-only updates don't count. Unknown/unavailable isn't a state: `on → unavailable → on` is no change, `on → unavailable → off` is one.
+- **Time in state** is the share of the window the source had a real state for, so time unavailable is left out, as for the average.
+- **Last** is the state at the end of the window. If the source has just gone unavailable, it's the last real state it had in that window.
 - Host Vitals never enables, disables or renames the source. *Stop recording the original* only adds it to the recorder's exclude list.
-- Unit and device class are copied from the source; state class is always `measurement`, so the aggregates get long-term statistics.
+- For numbers, unit and device class are copied from the source; state class is `measurement`, so the aggregates get long-term statistics. Changes and time in state are `measurement` too; most common and last are text sensors without a state class.
 - After a restart each aggregate shows its last value until its first window closes. That first window only covers the time since the restart.
-- **Reconfigure** changes the values or the window and keeps the entity IDs. Dropping a value removes its sensor. Deleting the aggregate removes its sensors.
+- **Reconfigure** changes the values, the window or the state to time, and keeps the entity IDs (changing the state to time changes that sensor's name, not its ID). Dropping a value removes its sensor. Deleting the aggregate removes its sensors.
 
 ### Stop recording the original
 
