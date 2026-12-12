@@ -163,8 +163,14 @@ def aggregated_sources(hass: HomeAssistant) -> set[str]:
 
 
 def aggregate_candidates(hass: HomeAssistant, top: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Noisy numeric measurement sensors that don't have an aggregate yet."""
-    from .aggregate import parse  # noqa: PLC0415
+    """Noisy entities that don't have an aggregate yet.
+
+    Numeric sensors qualify when they are measurements (counters are left
+    out). Entities with a non-numeric state (text, on/off, modes ...)
+    qualify as they are. Each row carries the source's kind for the
+    suggestion's default value.
+    """
+    from .aggregate import KIND_NUMBER, source_kind  # noqa: PLC0415
 
     done = aggregated_sources(hass)
     out = []
@@ -172,14 +178,12 @@ def aggregate_candidates(hass: HomeAssistant, top: list[dict[str, Any]]) -> list
         entity_id = row["entity_id"]
         if row["rows_per_day"] < NOISY_ROWS_PER_DAY or entity_id in done:
             continue
-        if not entity_id.startswith("sensor."):
-            continue
         state = hass.states.get(entity_id)
-        if state is None or state.attributes.get("state_class") != "measurement":
+        if state is None or (kind := source_kind(state)) is None:
             continue
-        if parse(state.state) is None:
+        if kind == KIND_NUMBER and state.attributes.get("state_class") != "measurement":
             continue
-        out.append({"entity_id": entity_id, "rows_per_day": row["rows_per_day"]})
+        out.append({"entity_id": entity_id, "rows_per_day": row["rows_per_day"], "kind": kind})
     return out
 
 
@@ -211,9 +215,10 @@ def recorder_markdown(r: dict[str, Any]) -> str:
         lines += [
             "",
             "### Aggregate candidates",
-            "Numeric sensors that write a lot. Add an aggregate for one "
+            "Entities that write a lot. Add an aggregate for one "
             "(Settings → Devices & services → Host Vitals → Add aggregate) to keep "
-            "its average, min or max with one row per window.",
+            "its average, min or max (numbers) or its most common state, last state, "
+            "changes or time in a state (everything else) with one row per window.",
             "",
             *[f"- `{c['entity_id']}` ({c['rows_per_day']:,} rows/day)" for c in agg],
         ]

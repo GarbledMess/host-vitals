@@ -90,17 +90,27 @@ async def test_subentry_flow(hass: HomeAssistant) -> None:
 
     result = await start()
     assert result["type"] is FlowResultType.FORM
-    for source, error in (("sensor.plug_energy", "source_counter"), ("sensor.mode", "source_not_numeric")):
-        r = await hass.config_entries.subentries.async_configure(
-            result["flow_id"], {"source": source, "stats": ["avg"], "window": "5", "exclude_source": False}
-        )
-        assert r["errors"] == {"source": error}
     r = await hass.config_entries.subentries.async_configure(
-        result["flow_id"], {"source": "sensor.plug_voltage", "stats": [], "window": "5", "exclude_source": False}
+        result["flow_id"], {"source": "sensor.plug_energy"}
+    )
+    assert r["errors"] == {"source": "source_counter"}
+    hass.states.async_set("sensor.new_thing", "unavailable")
+    r = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], {"source": "sensor.new_thing"}
+    )
+    assert r["errors"] == {"source": "source_unknown"}
+    r = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], {"source": "sensor.plug_voltage"}
+    )
+    # A number: the numeric values screen.
+    assert r["step_id"] == "numeric"
+    flow_id = r["flow_id"]
+    r = await hass.config_entries.subentries.async_configure(
+        flow_id, {"stats": [], "window": "5", "exclude_source": False}
     )
     assert r["errors"] == {"stats": "no_stats"}
     r = await hass.config_entries.subentries.async_configure(
-        result["flow_id"], {"source": "sensor.plug_voltage", "stats": ["max", "avg"], "window": "5", "exclude_source": False}
+        flow_id, {"stats": ["max", "avg"], "window": "5", "exclude_source": False}
     )
     # A summary of the rows a day comes before saving.
     assert r["type"] is FlowResultType.FORM and r["step_id"] == "summary"
@@ -111,6 +121,7 @@ async def test_subentry_flow(hass: HomeAssistant) -> None:
     await hass.async_block_till_done()
     sub = next(iter(entry.subentries.values()))
     assert sub.data["stats"] == ["avg", "max"]
+    assert sub.data["kind"] == "number"
     assert sub.data["unit"] == "V" and sub.data["precision"] == 1
     # Adding it reloads the entry, so the sensors exist right away.
     assert hass.states.get("sensor.plug_voltage_average") is not None
@@ -120,7 +131,7 @@ async def test_subentry_flow(hass: HomeAssistant) -> None:
     # A second aggregate of the same source is refused.
     result = await start()
     r = await hass.config_entries.subentries.async_configure(
-        result["flow_id"], {"source": "sensor.plug_voltage", "stats": ["min"], "window": "1", "exclude_source": False}
+        result["flow_id"], {"source": "sensor.plug_voltage"}
     )
     assert r["errors"] == {"source": "already_aggregated"}
 

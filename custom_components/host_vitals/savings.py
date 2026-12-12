@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from .aggregate import STAT_LABELS, STATS
+from .aggregate import ALL_STATS, STAT_LABELS
 
 MINUTES_PER_DAY = 24 * 60
 
@@ -44,7 +44,7 @@ def report_figure(report: dict[str, Any] | None, entity_id: str) -> ReportFigure
 
 
 def _what(stats: list[str], window: int) -> str:
-    names = [STAT_LABELS[s] for s in STATS if s in stats]
+    names = [STAT_LABELS[s] for s in ALL_STATS if s in stats]
     if len(names) > 1:
         chosen = ", ".join(names[:-1]) + " and " + names[-1]
         return f"{chosen}, one of each per {window} min"

@@ -263,16 +263,40 @@
       "step": {
         "user": {
           "title": "Add aggregate",
-          "description": "Follow a chatty sensor and record only its average, min or max, once per window. The original keeps updating as before.\n\n{candidates}",
+          "description": "Follow a chatty entity and record only a summary of it, once per window. The original keeps updating as before.\n\nNumbers get average, min or max. Anything else (text, on/off, modes, covers, people ...) gets most common, last, changes or time in a state.\n\n{candidates}",
           "data": {
-            "source": "Source sensor",
+            "source": "Source entity"
+          },
+          "data_description": {
+            "source": "Any entity. The next screen offers the values that fit it. Counters (energy totals and the like) can't be averaged and are refused."
+          }
+        },
+        "numeric": {
+          "title": "Numeric values",
+          "description": "Source: `{source}`.",
+          "data": {
             "stats": "Values to keep",
             "window": "Window",
             "exclude_source": "Stop recording the original"
           },
           "data_description": {
-            "source": "A numeric sensor. Counters (energy totals and the like) can't be averaged and are refused.",
             "stats": "Each one becomes its own sensor with long-term statistics.",
+            "window": "Each new sensor writes at most one value per window, lined up with the clock. The next screen compares that with what the source writes now.",
+            "exclude_source": "On by default, since the point is fewer writes. Host Vitals adds the source to its own packages file so the recorder skips it after a restart; you confirm on the next screen. The source keeps working for automations and dashboards. Untick to keep recording it."
+          }
+        },
+        "states": {
+          "title": "State values",
+          "description": "Source: `{source}` (now `{state}`). Its state isn't a number, so these values summarise its states.",
+          "data": {
+            "stats": "Values to keep",
+            "target": "State to time",
+            "window": "Window",
+            "exclude_source": "Stop recording the original"
+          },
+          "data_description": {
+            "stats": "Most common is the state held longest in the window, so a short blip never wins. Last is the state at the end of the window. Changes and time in state are numbers with long-term statistics.",
+            "target": "Used by time in state: the % of the window the source spent in this state. Pick one or type your own.",
             "window": "Each new sensor writes at most one value per window, lined up with the clock. The next screen compares that with what the source writes now.",
             "exclude_source": "On by default, since the point is fewer writes. Host Vitals adds the source to its own packages file so the recorder skips it after a restart; you confirm on the next screen. The source keeps working for automations and dashboards. Untick to keep recording it."
           }
@@ -286,7 +310,23 @@
             "exclude_source": "Stop recording the original"
           },
           "data_description": {
-            "stats": "Removing one deletes nothing: its sensor stays but stops updating, and you can delete it.",
+            "stats": "Removing one deletes its sensor.",
+            "window": "Each new sensor writes at most one value per window, lined up with the clock. The next screen compares that with what the source writes now.",
+            "exclude_source": "On by default, since the point is fewer writes. Host Vitals adds the source to its own packages file so the recorder skips it after a restart; you confirm on the next screen. The source keeps working for automations and dashboards. Untick to keep recording it."
+          }
+        },
+        "reconfigure_states": {
+          "title": "Change aggregate",
+          "description": "Source: `{source}`. The source can't be changed; delete this aggregate and add a new one instead.\n\n{savings}",
+          "data": {
+            "stats": "Values to keep",
+            "target": "State to time",
+            "window": "Window",
+            "exclude_source": "Stop recording the original"
+          },
+          "data_description": {
+            "stats": "Removing one deletes its sensor. Most common is the state held longest in the window, so a short blip never wins. Last is the state at the end of the window. Changes and time in state are numbers with long-term statistics.",
+            "target": "Used by time in state: the % of the window the source spent in this state. Pick one or type your own.",
             "window": "Each new sensor writes at most one value per window, lined up with the clock. The next screen compares that with what the source writes now.",
             "exclude_source": "On by default, since the point is fewer writes. Host Vitals adds the source to its own packages file so the recorder skips it after a restart; you confirm on the next screen. The source keeps working for automations and dashboards. Untick to keep recording it."
           }
@@ -307,8 +347,9 @@
         "no_stats": "Pick at least one value.",
         "source_missing": "That sensor doesn't exist right now.",
         "source_counter": "That sensor is a counter (state class total). Its average isn't meaningful; use its long-term statistics instead.",
-        "source_not_numeric": "That sensor's state isn't a number right now. Try again when it is.",
-        "already_aggregated": "That sensor already has an aggregate. Change that one instead."
+        "already_aggregated": "That sensor already has an aggregate. Change that one instead.",
+        "source_unknown": "That entity is unknown or unavailable right now, so it can't be told whether it's a number. Try again when it has a state.",
+        "no_target": "Pick the state to time, or untick time in state."
       },
       "abort": {
         "reconfigure_successful": "Aggregate updated."
@@ -320,7 +361,11 @@
       "options": {
         "avg": "Average (time-weighted)",
         "min": "Minimum",
-        "max": "Maximum"
+        "max": "Maximum",
+        "mode": "Most common (time-weighted)",
+        "last": "Last value",
+        "changes": "Changes",
+        "time_in": "Time in state (%)"
       }
     },
     "window": {

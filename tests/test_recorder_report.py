@@ -87,12 +87,14 @@ async def test_report_in_configure(hass: HomeAssistant) -> None:
     flow = await hass.config_entries.subentries.async_init(
         (entry.entry_id, "aggregate"), context={"source": "user"}
     )
-    assert "no noisy numeric sensors" in flow["description_placeholders"]["candidates"]
+    assert "no noisy entities" in flow["description_placeholders"]["candidates"]
 
     # The confirm screen compares the report's figure with the aggregate.
     r = await hass.config_entries.subentries.async_configure(
-        flow["flow_id"],
-        {"source": "sensor.chatty", "stats": ["avg"], "window": "5", "exclude_source": True},
+        flow["flow_id"], {"source": "sensor.chatty"}
+    )
+    r = await hass.config_entries.subentries.async_configure(
+        r["flow_id"], {"stats": ["avg"], "window": "5", "exclude_source": True},
     )
     assert r["step_id"] == "confirm_exclude"
     savings = r["description_placeholders"]["savings"]

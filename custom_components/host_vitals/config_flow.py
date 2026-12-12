@@ -23,22 +23,31 @@ from homeassistant.helpers import selector
 from . import proc
 from .excludes import CONF_EXCLUDE_SOURCE, FILE_NAME, PACKAGES_DIR
 from .aggregate import (
+    ALL_STATS,
     CONF_DEVICE_CLASS,
+    CONF_KIND,
     CONF_NAME,
     CONF_PRECISION,
     CONF_SOURCE,
     CONF_STATS,
+    CONF_TARGET,
     CONF_UNIT,
     CONF_WINDOW,
     COUNTER_STATE_CLASSES,
+    DEFAULT_STAT,
     DEFAULT_WINDOW,
-    STAT_AVG,
-    STAT_LABELS,
-    STATS,
+    KIND_NUMBER,
+    KIND_STATE,
+    STAT_TIME_IN,
+    STATS_FOR,
     SUBENTRY_AGGREGATE,
     WINDOWS,
     decimals,
+    default_target,
+    known_states,
     parse,
+    source_kind,
+    stat_label,
 )
 from .savings import candidate_line, report_figure, savings_text
 from .const import (
@@ -284,10 +293,10 @@ class HostVitalsOptionsFlow(OptionsFlow):
 # ---------------------------------------------------------------- aggregates
 
 
-def _stats_selector() -> selector.SelectSelector:
+def _stats_selector(kind: str) -> selector.SelectSelector:
     return selector.SelectSelector(
         selector.SelectSelectorConfig(
-            options=list(STATS),
+            options=list(STATS_FOR[kind]),
             multiple=True,
             mode=selector.SelectSelectorMode.LIST,
             translation_key="stats",
@@ -305,13 +314,28 @@ def _window_selector() -> selector.SelectSelector:
     )
 
 
-def _title(name: str, stats: list[str], window: int) -> str:
-    chosen = ", ".join(STAT_LABELS[s] for s in STATS if s in stats)
+def _target_selector(options: list[str]) -> selector.SelectSelector:
+    return selector.SelectSelector(
+        selector.SelectSelectorConfig(
+            options=options,
+            custom_value=True,
+            mode=selector.SelectSelectorMode.DROPDOWN,
+        )
+    )
+
+
+def _title(name: str, stats: list[str], window: int, target: str | None = None) -> str:
+    chosen = ", ".join(stat_label(s, target) for s in ALL_STATS if s in stats)
     return f"{name}: {chosen} per {window} min"
 
 
 class AggregateSubentryFlow(ConfigSubentryFlow):
-    """Add or change one aggregate: a source sensor, which stats, which window."""
+    """Add or change one aggregate.
+
+    Add: pick the source, then the values that fit it (average/min/max for
+    a number; most common/last/changes/time in state for anything else),
+    the window, and whether to stop recording the original.
+    """
 
     _pending: dict[str, Any]
 
@@ -325,15 +349,24 @@ class AggregateSubentryFlow(ConfigSubentryFlow):
 
         report = self._report()
         if not report:
-            return [], "Run the recorder report first to see which sensors write the most."
+            return [], "Run the recorder report first to see which entities write the most."
         found = aggregate_candidates(self.hass, report["top"])
         if not found:
-            return [], "The last recorder report found no noisy numeric sensors without an aggregate."
+            return [], "The last recorder report found no noisy entities without an aggregate."
         lines = "\n".join(
-            candidate_line(c["entity_id"], c["rows_per_day"], [STAT_AVG], DEFAULT_WINDOW)
+            candidate_line(
+                c["entity_id"], c["rows_per_day"],
+                [DEFAULT_STAT[c.get("kind", KIND_NUMBER)]], DEFAULT_WINDOW,
+            )
             for c in found
         )
-        return [c["entity_id"] for c in found], f"Noisy sensors from the last recorder report:\n{lines}"
+        return [c["entity_id"] for c in found], f"Noisy entities from the last recorder report:\n{lines}"
+
+    def _data(self) -> dict[str, Any]:
+        """The aggregate's settings: pending on top of the saved ones."""
+        if self.source == "reconfigure":
+            return {**self._get_reconfigure_subentry().data, **self._pending}
+        return self._pending
 
     def _savings(self, exclude: bool | None = None) -> str:
         """The rows-a-day comparison for the pending settings.
@@ -344,10 +377,8 @@ class AggregateSubentryFlow(ConfigSubentryFlow):
         current = None
         if self.source == "reconfigure":
             data = self._get_reconfigure_subentry().data
-            source = data[CONF_SOURCE]
             current = (list(data[CONF_STATS]), int(data[CONF_WINDOW]))
-        else:
-            source = self._pending[CONF_SOURCE]
+        source = self._data()[CONF_SOURCE]
         return savings_text(
             source,
             self._pending[CONF_STATS],
@@ -361,50 +392,50 @@ class AggregateSubentryFlow(ConfigSubentryFlow):
         state = self.hass.states.get(entity_id)
         if state is None:
             return "source_missing"
-        if state.attributes.get("state_class") in COUNTER_STATE_CLASSES:
+        if any(
+            sub.data.get(CONF_SOURCE) == entity_id
+            for sub in self._get_entry().subentries.values()
+            if sub.subentry_type == SUBENTRY_AGGREGATE
+        ):
+            return "already_aggregated"
+        kind = source_kind(state)
+        if kind is None:
+            return "source_unknown"
+        if kind == KIND_NUMBER and state.attributes.get("state_class") in COUNTER_STATE_CLASSES:
             return "source_counter"
-        if parse(state.state) is None:
-            return "source_not_numeric"
         return None
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> SubentryFlowResult:
+        """Step 1: the source."""
         errors: dict[str, str] = {}
         candidates, hint = self._candidates()
         if user_input is not None:
             source = user_input[CONF_SOURCE]
-            stats = [s for s in STATS if s in user_input.get(CONF_STATS, [])]
-            window = int(user_input[CONF_WINDOW])
-            if not stats:
-                errors[CONF_STATS] = "no_stats"
-            elif error := self._check_source(source):
+            if error := self._check_source(source):
                 errors[CONF_SOURCE] = error
-            elif any(
-                sub.data.get(CONF_SOURCE) == source
-                for sub in self._get_entry().subentries.values()
-                if sub.subentry_type == SUBENTRY_AGGREGATE
-            ):
-                errors[CONF_SOURCE] = "already_aggregated"
             else:
                 state = self.hass.states.get(source)
                 assert state is not None
-                name = state.attributes.get(ATTR_FRIENDLY_NAME) or source
+                kind = source_kind(state)
                 self._pending = {
                     CONF_SOURCE: source,
-                    CONF_STATS: stats,
-                    CONF_WINDOW: window,
-                    CONF_NAME: name,
-                    CONF_UNIT: state.attributes.get("unit_of_measurement"),
-                    CONF_DEVICE_CLASS: state.attributes.get("device_class"),
-                    CONF_PRECISION: min(decimals(state.state), 6),
+                    CONF_KIND: kind,
+                    CONF_NAME: state.attributes.get(ATTR_FRIENDLY_NAME) or source,
                     CONF_EXCLUDE_SOURCE: False,
                 }
-                if user_input.get(CONF_EXCLUDE_SOURCE):
-                    return await self.async_step_confirm_exclude()
-                return await self.async_step_summary()
-        defaults = user_input or {}
-        suggested = defaults.get(CONF_SOURCE) or (candidates[0] if candidates else None)
+                if kind == KIND_NUMBER:
+                    self._pending |= {
+                        CONF_UNIT: state.attributes.get("unit_of_measurement"),
+                        CONF_DEVICE_CLASS: state.attributes.get("device_class"),
+                        CONF_PRECISION: min(decimals(state.state), 6)
+                        if parse(state.state) is not None
+                        else 0,
+                    }
+                    return await self.async_step_numeric()
+                return await self.async_step_states()
+        suggested = (user_input or {}).get(CONF_SOURCE) or (candidates[0] if candidates else None)
         source_key = (
             vol.Required(CONF_SOURCE, default=suggested)
             if suggested
@@ -412,42 +443,122 @@ class AggregateSubentryFlow(ConfigSubentryFlow):
         )
         return self.async_show_form(
             step_id="user",
-            data_schema=vol.Schema(
-                {
-                    source_key: selector.EntitySelector(
-                        selector.EntitySelectorConfig(domain="sensor")
-                    ),
-                    vol.Required(
-                        CONF_STATS, default=defaults.get(CONF_STATS, [STAT_AVG])
-                    ): _stats_selector(),
-                    vol.Required(
-                        CONF_WINDOW, default=str(defaults.get(CONF_WINDOW, DEFAULT_WINDOW))
-                    ): _window_selector(),
-                    vol.Required(
-                        CONF_EXCLUDE_SOURCE, default=defaults.get(CONF_EXCLUDE_SOURCE, True)
-                    ): selector.BooleanSelector(),
-                }
-            ),
+            data_schema=vol.Schema({source_key: selector.EntitySelector()}),
             errors=errors,
             description_placeholders={"candidates": hint},
         )
 
+    # The value screens: one for numbers, one for states. Add and Change
+    # aggregate share them; Change starts from the saved settings.
+
+    def _values_schema(self, kind: str, defaults: dict[str, Any]) -> vol.Schema:
+        fields: dict[Any, Any] = {
+            vol.Required(
+                CONF_STATS, default=list(defaults.get(CONF_STATS, [DEFAULT_STAT[kind]]))
+            ): _stats_selector(kind),
+        }
+        if kind == KIND_STATE:
+            state = self.hass.states.get(self._data()[CONF_SOURCE])
+            options = known_states(state) if state is not None else []
+            target = defaults.get(CONF_TARGET) or (default_target(state) if state else None)
+            if target and target not in options:
+                options.append(target)
+            key = (
+                vol.Optional(CONF_TARGET, default=target) if target else vol.Optional(CONF_TARGET)
+            )
+            fields[key] = _target_selector(options)
+        fields[vol.Required(CONF_WINDOW, default=str(defaults.get(CONF_WINDOW, DEFAULT_WINDOW)))] = (
+            _window_selector()
+        )
+        fields[vol.Required(CONF_EXCLUDE_SOURCE, default=defaults.get(CONF_EXCLUDE_SOURCE, True))] = (
+            selector.BooleanSelector()
+        )
+        return vol.Schema(fields)
+
+    def _read_values(self, kind: str, user_input: dict[str, Any]) -> dict[str, str]:
+        """Copy the screen's values into ``_pending``; return any errors."""
+        stats = [s for s in STATS_FOR[kind] if s in user_input.get(CONF_STATS, [])]
+        if not stats:
+            return {CONF_STATS: "no_stats"}
+        values: dict[str, Any] = {
+            CONF_STATS: stats,
+            CONF_WINDOW: int(user_input[CONF_WINDOW]),
+            CONF_EXCLUDE_SOURCE: bool(user_input.get(CONF_EXCLUDE_SOURCE)),
+        }
+        if kind == KIND_STATE:
+            target = str(user_input.get(CONF_TARGET) or "").strip()
+            if STAT_TIME_IN in stats and not target:
+                return {CONF_TARGET: "no_target"}
+            values[CONF_TARGET] = target or None
+        self._pending |= values
+        return {}
+
+    async def _values_step(
+        self, step_id: str, kind: str, user_input: dict[str, Any] | None
+    ) -> SubentryFlowResult:
+        if not hasattr(self, "_pending"):  # Change aggregate starts here
+            self._pending = {}
+        errors: dict[str, str] = {}
+        saved: dict[str, Any] = {}
+        if self.source == "reconfigure":
+            saved = dict(self._get_reconfigure_subentry().data)
+            saved[CONF_EXCLUDE_SOURCE] = bool(saved.get(CONF_EXCLUDE_SOURCE))
+        if user_input is not None:
+            errors = self._read_values(kind, user_input)
+            if not errors:
+                if self._pending[CONF_EXCLUDE_SOURCE] and not saved.get(CONF_EXCLUDE_SOURCE):
+                    return await self.async_step_confirm_exclude()
+                return await self.async_step_summary()
+        data = self._data()
+        placeholders = {"source": data[CONF_SOURCE], "savings": ""}
+        if saved:
+            placeholders["savings"] = savings_text(
+                saved[CONF_SOURCE],
+                list(saved[CONF_STATS]),
+                int(saved[CONF_WINDOW]),
+                saved[CONF_EXCLUDE_SOURCE],
+                report_figure(self._report(), saved[CONF_SOURCE]),
+            )
+        if kind == KIND_STATE and (state := self.hass.states.get(data[CONF_SOURCE])):
+            placeholders["state"] = state.state
+        else:
+            placeholders["state"] = "unknown"
+        return self.async_show_form(
+            step_id=step_id,
+            data_schema=self._values_schema(kind, {**saved, **(user_input or {})}),
+            errors=errors,
+            description_placeholders=placeholders,
+        )
+
+    async def async_step_numeric(
+        self, user_input: dict[str, Any] | None = None
+    ) -> SubentryFlowResult:
+        """Step 2 for a number: average, min, max."""
+        return await self._values_step("numeric", KIND_NUMBER, user_input)
+
+    async def async_step_states(
+        self, user_input: dict[str, Any] | None = None
+    ) -> SubentryFlowResult:
+        """Step 2 for anything else: most common, last, changes, time in state."""
+        return await self._values_step("states", KIND_STATE, user_input)
+
     def _finish(self) -> SubentryFlowResult:
         if self.source == "reconfigure":
             subentry = self._get_reconfigure_subentry()
+            data = self._data()
             # The entry's update listener reloads it, which rebuilds the
             # sensors and rewrites the packages file if needed.
             return self.async_update_and_abort(
                 self._get_entry(),
                 subentry,
                 title=_title(
-                    subentry.data[CONF_NAME], self._pending[CONF_STATS], self._pending[CONF_WINDOW]
+                    data[CONF_NAME], data[CONF_STATS], data[CONF_WINDOW], data.get(CONF_TARGET)
                 ),
                 data_updates=self._pending,
             )
         data = self._pending
         return self.async_create_entry(
-            title=_title(data[CONF_NAME], data[CONF_STATS], data[CONF_WINDOW]),
+            title=_title(data[CONF_NAME], data[CONF_STATS], data[CONF_WINDOW], data.get(CONF_TARGET)),
             data=data,
             unique_id=data[CONF_SOURCE],
         )
@@ -462,7 +573,7 @@ class AggregateSubentryFlow(ConfigSubentryFlow):
         if user_input is not None:
             self._pending[CONF_EXCLUDE_SOURCE] = bool(user_input.get("approve"))
             return self._finish()
-        source = self._pending.get(CONF_SOURCE) or self._get_reconfigure_subentry().data[CONF_SOURCE]
+        source = self._data()[CONF_SOURCE]
         return self.async_show_form(
             step_id="confirm_exclude",
             data_schema=vol.Schema(
@@ -490,46 +601,14 @@ class AggregateSubentryFlow(ConfigSubentryFlow):
     async def async_step_reconfigure(
         self, user_input: dict[str, Any] | None = None
     ) -> SubentryFlowResult:
-        subentry = self._get_reconfigure_subentry()
-        errors: dict[str, str] = {}
-        if user_input is not None:
-            stats = [s for s in STATS if s in user_input.get(CONF_STATS, [])]
-            window = int(user_input[CONF_WINDOW])
-            if stats:
-                was = bool(subentry.data.get(CONF_EXCLUDE_SOURCE))
-                now = bool(user_input.get(CONF_EXCLUDE_SOURCE))
-                self._pending = {
-                    CONF_STATS: stats,
-                    CONF_WINDOW: window,
-                    CONF_EXCLUDE_SOURCE: now,
-                }
-                if now and not was:
-                    return await self.async_step_confirm_exclude()
-                return await self.async_step_summary()
-            errors[CONF_STATS] = "no_stats"
-        return self.async_show_form(
-            step_id="reconfigure",
-            data_schema=vol.Schema(
-                {
-                    vol.Required(CONF_STATS, default=list(subentry.data[CONF_STATS])): _stats_selector(),
-                    vol.Required(
-                        CONF_WINDOW, default=str(subentry.data[CONF_WINDOW])
-                    ): _window_selector(),
-                    vol.Required(
-                        CONF_EXCLUDE_SOURCE,
-                        default=bool(subentry.data.get(CONF_EXCLUDE_SOURCE)),
-                    ): selector.BooleanSelector(),
-                }
-            ),
-            errors=errors,
-            description_placeholders={
-                "source": subentry.data[CONF_SOURCE],
-                "savings": savings_text(
-                    subentry.data[CONF_SOURCE],
-                    list(subentry.data[CONF_STATS]),
-                    int(subentry.data[CONF_WINDOW]),
-                    bool(subentry.data.get(CONF_EXCLUDE_SOURCE)),
-                    report_figure(self._report(), subentry.data[CONF_SOURCE]),
-                ),
-            },
-        )
+        """Change aggregate: the value screen for the source's kind."""
+        kind = self._get_reconfigure_subentry().data.get(CONF_KIND, KIND_NUMBER)
+        if kind == KIND_STATE:
+            return await self.async_step_reconfigure_states(user_input)
+        return await self._values_step("reconfigure", KIND_NUMBER, user_input)
+
+    async def async_step_reconfigure_states(
+        self, user_input: dict[str, Any] | None = None
+    ) -> SubentryFlowResult:
+        """Change aggregate for a non-numeric source."""
+        return await self._values_step("reconfigure_states", KIND_STATE, user_input)
